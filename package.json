@@ -1,0 +1,10 @@
+{
+  "name": "keo-server",
+  "version": "0.0.0",
+  "private": true,
+  "description": "A keo host: binds name@host to a keo DID, keeps constellations and mailboxes, federates with other hosts.",
+  "engines": { "node": ">=22.5" },
+  "scripts": {
+    "test": "node tests/run-all.js"
+  }
+}

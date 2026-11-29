@@ -1,0 +1,8 @@
+node_modules/
+# scratch data of test instances (databases, keys): never published
+scratch/
+*.sqlite
+*.sqlite-*
+# private working notes: every markdown file except the README
+*.md
+!README.md
