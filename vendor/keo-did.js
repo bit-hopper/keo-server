@@ -87,11 +87,17 @@
   // ---- discovery key (7.2) ---------------------------------------------------------------------------------------
   // HKDF-Expand with one output block: T(1) = HMAC(PRK, info || 0x01). PRK is the account secret (an HMAC CryptoKey with
   // 'sign' usage). Resolves to 32 bytes. The label carries a version so a later rotation derives a different key.
-  function discoverySeed(accountSecretKey, version) {
-    var info = enc.encode('keo/discovery/v' + (version || 1));
+  function labelSeed(accountSecretKey, label, version) {
+    var info = enc.encode(label + (version || 1));
     var input = new Uint8Array(info.length + 1); input.set(info); input[info.length] = 1;
     return subtle.sign('HMAC', accountSecretKey, input).then(function (s) { return new Uint8Array(s); });
   }
+  function discoverySeed(accountSecretKey, version) { return labelSeed(accountSecretKey, 'keo/discovery/v', version); }
+  // The seed of the identity's MAIL key (the key people encrypt mail to): the same derivation as the discovery seed under another label,
+  // so every device that holds the account secret derives the same key, and a new version is a different key from the same secret. The seed
+  // is the whole secret key of the X-Wing scheme (keo-mailkey.js turns it into the key pair); it is NOT a signing key and nothing signs with
+  // it. 32 bytes, handed to JavaScript (it cannot stay inside WebCrypto, which has no such scheme): the caller must not keep it.
+  function mailSeed(accountSecretKey, version) { return labelSeed(accountSecretKey, 'keo/mail/v', version); }
   // PKCS#8 wrapper for a raw 32-byte Ed25519 seed (RFC 8410): fixed 16-byte prefix. WebCrypto cannot import a bare seed
   // and cannot derive the public half from a private key, so the public key is read from a JWK export of a throwaway,
   // extractable import, and the key that is kept is imported again as non-extractable.
@@ -157,7 +163,7 @@
   //
   // This is what a phone-app implementer must reproduce byte for byte; rawMessage below and the phone tests in tests/keo-did-test.js are the reference.
   var RAW_SCHEME = 'p256-raw';
-  var PURPOSES = ['inception', 'add-authority', 'add-device', 'session', 'remove-authority', 'remove-device'];
+  var PURPOSES = ['inception', 'add-authority', 'add-device', 'session', 'remove-authority', 'remove-device', 'set-encryption-key'];
   var KEY_KINDS = ['platform', 'security-key', 'phone'];
   function rawMessage(purpose, hashBytes) {
     var label = enc.encode('keo/authority/v1'), p = enc.encode(purpose), h = bytesOf(hashBytes);
@@ -192,6 +198,24 @@
     return null;
   }
 
+  // The key people encrypt mail to, as a log carries it: { alg, version, key }. `alg` names the scheme (only X-Wing, the hybrid of X25519 and
+  // ML-KEM-768, is known), `version` counts the keys the identity has published (1, then 2 ...; the version is also the label the secret is
+  // derived under, see mailSeed), `key` is the public key in base64url, 1216 bytes, written in its one canonical form. This checks the SHAPE
+  // only and needs no library: whether the bytes are a usable key is found out by whoever encrypts to it (keo-mailkey.js), because this file
+  // has to run where no ML-KEM code is loaded (the host server uses a copy of it). A key that is the right size but no key only makes mail
+  // to that identity fail; it cannot make anything else verify. Returns null when it is well formed, otherwise a few words.
+  var ENCRYPTION_ALG = 'x-wing', ENCRYPTION_KEY_BYTES = 1216, ENCRYPTION_VERSIONS_MAX = 4;
+  function encryptionEntryError(entry) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return 'is not a key entry';
+    if (Object.keys(entry).some(function (m) { return m !== 'alg' && m !== 'version' && m !== 'key'; })) return 'has members a key entry does not';
+    if (entry.alg !== ENCRYPTION_ALG) return 'names a scheme that is not known';
+    if (typeof entry.version !== 'number' || entry.version % 1 !== 0 || entry.version < 1 || entry.version > ENCRYPTION_VERSIONS_MAX) return 'has a bad version';
+    if (typeof entry.key !== 'string' || !/^[A-Za-z0-9_-]+$/.test(entry.key)) return 'has a key that is not base64url';
+    var raw; try { raw = unb64u(entry.key); } catch (e) { return 'has a key that is not base64url'; }
+    if (raw.length !== ENCRYPTION_KEY_BYTES || b64u(raw) !== entry.key) return 'has a key of the wrong size';
+    return null;
+  }
+
   // A P-256 public key as a JWK, with no private member: the only kind a log may carry (authority keys and device keys).
   function isPublicEcJwk(j) {
     return !!j && j.kty === 'EC' && j.crv === 'P-256' && typeof j.x === 'string' && typeof j.y === 'string' && j.d === undefined;
@@ -221,6 +245,12 @@
     // revoked is the list of key ids that may never be added (verifyLog fills it as keys are removed), so it must be a list of ids
     if (st.revoked !== undefined && !(Array.isArray(st.revoked) && st.revoked.every(function (id) { return typeof id === 'string'; }))) {
       return Promise.resolve(fail('state.revoked is malformed'));
+    }
+    // encryption is optional: an identity may carry its first mail key from the start (then it is version 1), or get it later by an event
+    if (st.encryption !== undefined) {
+      var encErr = encryptionEntryError(st.encryption);
+      if (encErr) return Promise.resolve(fail('state.encryption ' + encErr));
+      if (st.encryption.version !== 1) return Promise.resolve(fail('state.encryption must be version 1 in an inception'));
     }
     var dkBytes;
     try { dkBytes = z32decode(disc.key); } catch (err) { return Promise.resolve(fail('discovery key is not z-base-32')); }
@@ -309,6 +339,25 @@
     });
   }
 
+  // ---- the log after the inception: the key mail is encrypted to ---------------------------------------------------------------------
+  // One key for the whole identity (not one per device), published in the log so that anyone who can verify the log can find the key to
+  // encrypt to. Signed like the other events, by as many EXISTING authority keys as the current threshold; a mail key is not a signing key, so
+  // there is no signature of its own (a key that nobody holds is possible if the signers publish one: that harms only mail sent to it, and
+  // keo-mailkey.js lets a device compare the published key with the one it derives itself).
+  //
+  //   { v: 1, type: 'set-encryption-key', seq: n, prev, time, set: { alg: 'x-wing', version: n, key: b64u(1216 bytes) } }
+  //   sigs: { authority: [ { keyId, ...signature } ] }
+  //
+  // `version` must be exactly one more than the last published (1 for the first, whether it comes from this event or from the inception), and
+  // at most ENCRYPTION_VERSIONS_MAX: every version stays in the log for ever, so that mail sent to an old one can still be read, and every one is
+  // about 1.7 KB of a log that is carried in a card of at most 24,000 characters. The result of verifyLog carries `encryption` (the latest) and
+  // `encryptionHistory` (every version, oldest first).
+  function setEncryptionKeyEvent(prevEvent, entry, time) {
+    return eventHash(prevEvent).then(function (h) {
+      return { v: 1, type: 'set-encryption-key', seq: prevEvent.seq + 1, prev: b64u(h), time: time || new Date().toISOString(), set: entry };
+    });
+  }
+
   // The authority keys after every event, WITHOUT checking anything (no signature, no chain): for showing a person how many keys an
   // identity lists. Whatever decides a signature goes through verifyLog, which does check.
   function listedKeys(log) {
@@ -322,7 +371,7 @@
     return keys;
   }
 
-  var EVENT_TYPES = ['add-authority', 'add-device', 'remove-authority', 'remove-device'];
+  var EVENT_TYPES = ['add-authority', 'add-device', 'remove-authority', 'remove-device', 'set-encryption-key'];
   // An event's `time` is whatever the signer's device wrote, and a reader uses it to say WHEN a device was removed (a statement made before that
   // moment still counts). So a log may not go back in time: an event may not be dated more than this before the latest time an earlier event (or the
   // inception) carries. The allowance is for two of a person's own devices whose clocks differ (the event is signed on whichever device they are on): a
@@ -380,6 +429,7 @@
     st.devices = st.devices || [];
     st.revoked = st.revoked || [];
     st.revokedDevices = [];
+    st.encryptionHistory = st.encryption ? [JSON.parse(JSON.stringify(st.encryption))] : [];
     var goneKeys = [];                // { id, jwk } of every key removed so far: a key may not come back under a new id
     var last = log.inception, lastSeq = 0, events = log.events || [];
     var latestTime = Date.parse(log.inception && log.inception.time);       // the latest time written so far (NaN if the inception has none)
@@ -396,9 +446,15 @@
       if (latestTime > 0 && evTime < latestTime - EVENT_TIME_SKEW_MS) return fail('event ' + at + ' is dated before an earlier event', at);
       if (!(latestTime > 0) || evTime > latestTime) latestTime = evTime;
       var addAuth = e.type === 'add-authority', removeAuth = e.type === 'remove-authority', removing = removeAuth || e.type === 'remove-device';
+      var setting = e.type === 'set-encryption-key';
       // (set explicitly: a bare `var dev` would keep the value of the previous event, and a removal would push that device again)
       var key = null, dev = undefined, goneKey = null, goneDev = null;
-      if (removing) {
+      if (setting) {
+        if (e.add !== undefined || e.remove !== undefined) return fail('event ' + at + ' sets a key and also adds or removes', at);
+        var setErr = encryptionEntryError(e.set);
+        if (setErr) return fail('event ' + at + ' ' + setErr, at);
+        if (e.set.version !== (st.encryption ? st.encryption.version : 0) + 1) return fail('event ' + at + ' publishes a key version that does not follow the last', at);
+      } else if (removing) {
         var rm = e.remove, allowed = removeAuth ? ['keyId', 'deviceId'] : ['deviceId'];
         if (e.add !== undefined) return fail('event ' + at + ' removes and adds in one event', at);
         if (!rm || typeof rm !== 'object' || Array.isArray(rm) || Object.keys(rm).some(function (m) { return allowed.indexOf(m) < 0; })) return fail('event ' + at + ' does not say what it removes', at);
@@ -443,6 +499,7 @@
         st.authority.keys.push(key);
       }
       if (dev) st.devices.push(dev);
+      if (setting) { st.encryption = JSON.parse(JSON.stringify(e.set)); st.encryptionHistory.push(JSON.parse(JSON.stringify(e.set))); }
       if (goneKey) {
         st.authority.keys = st.authority.keys.filter(function (x) { return x !== goneKey; });
         st.revoked.push(goneKey.id);
@@ -478,6 +535,8 @@
 
   return {
     addAuthorityEvent: addAuthorityEvent, addDeviceEvent: addDeviceEvent, removeAuthorityEvent: removeAuthorityEvent, removeDeviceEvent: removeDeviceEvent,
+    setEncryptionKeyEvent: setEncryptionKeyEvent, encryptionEntryError: encryptionEntryError, mailSeed: mailSeed,
+    ENCRYPTION_ALG: ENCRYPTION_ALG, ENCRYPTION_KEY_BYTES: ENCRYPTION_KEY_BYTES, ENCRYPTION_VERSIONS_MAX: ENCRYPTION_VERSIONS_MAX,
     verifyLog: verifyLog, compareLogs: compareLogs, listedKeys: listedKeys, isPublicEcJwk: isPublicEcJwk,
     latestEventTime: latestEventTime, newEventTimeError: newEventTimeError, EVENT_TIME_SKEW_MS: EVENT_TIME_SKEW_MS,
     verifySignature: verifySignature, rawMessage: rawMessage, RAW_SCHEME: RAW_SCHEME, PURPOSES: PURPOSES, KEY_KINDS: KEY_KINDS,

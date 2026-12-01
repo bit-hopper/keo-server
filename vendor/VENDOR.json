@@ -1,8 +1,8 @@
 {
   "keo-did.js": {
     "from": "keowebputer shell/keo-did.js",
-    "keowebputerCommit": "1fb3b66",
-    "sha256": "404f14e8fafe926355030eb29d12dd7dbae8e0a285ee3dc6c35d180575abba01",
+    "keowebputerCommit": "27ec563",
+    "sha256": "decd17f19be6f02fe3d27dabb7fb899a38385187a37d10767d6c6d93ea7d58d0",
     "note": "Copied byte for byte. Do not edit here: change it in keowebputer and copy again. tests/vendor.test.js checks the hash, and the copy in keowebputer too when KEO_REPO names it."
   }
 }
