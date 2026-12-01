@@ -133,7 +133,7 @@ function rng(seed) { let s = seed >>> 0; return () => { s = (s + 0x6D2B79F5) >>>
     const t0 = Date.now(); r = await call('GET', '/.well-known/keo/host.json');
     ok('twenty clients that stall mid-request do not block the host for everybody else', r.status === 200 && Date.now() - t0 < 2000, 'took ' + (Date.now() - t0) + ' ms');
     const sv = H.server;
-    console.log('     (node timeouts in force: headers ' + sv.headersTimeout + ' ms, request ' + sv.requestTimeout + ' ms, keep-alive ' + sv.keepAliveTimeout + ' ms; library defaults, not tuned)');
+    console.log('     (node timeouts in force: headers ' + sv.headersTimeout + ' ms, request ' + sv.requestTimeout + ' ms, keep-alive ' + sv.keepAliveTimeout + ' ms; set by the host, see DEFAULT_TIMEOUTS in server.js)');
     socks.forEach((s) => s.destroy()); }
 
   // =====================================================================================================================

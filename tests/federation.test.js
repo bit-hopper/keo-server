@@ -3,7 +3,7 @@
 // asked it to; then a pretend home host (a bare http server with its own key) tries every cheat a home host has: a receipt for something
 // that is not allowed, a rewritten history, a gap, an edited post, a page from somewhere else, a missing proof, a key that changed.
 // Still one machine and no browser: this is the host's behaviour, not a network's.
-const fs = require('fs'), path = require('path'), http = require('http');
+const fs = require('fs'), path = require('path'), http = require('http'), { spawnSync } = require('child_process');
 const { ok, done } = require('./helpers/check.js');
 const kd = require('../vendor/keo-did.js');
 const { start } = require('../lib/server.js');
@@ -186,7 +186,17 @@ const clone = (x) => JSON.parse(JSON.stringify(x));
     const eq = await cl.equivocation(r.json.proof.ours, r.json.proof.theirs, key.publicZ32);
     ok('the two receipts are a proof that checks against the host\'s key, without trusting B', eq.ok === true && eq.seq === 5);
     r = await copyOf('lie1'); ok('the copy is stopped and says so; it holds what it held', r.json.stopped === true && r.json.seq === 5);
-    r = await followL('lie1'); ok('and stays stopped on the next try', r.status === 502 && r.json.fork === true && /stopped/.test(r.json.error)); }
+    r = await followL('lie1'); ok('and stays stopped on the next try', r.status === 502 && r.json.fork === true && /stopped/.test(r.json.error));
+    // the operator's way out: forget the copy (the command-line tool, on B's own data folder, while B runs), keep the proof, follow again
+    const proofFile = path.join(root, 'proof.json'), bin = path.join(__dirname, '..', 'bin', 'keo-server.js');
+    const badCall = spawnSync(process.execPath, ['--no-warnings', bin, 'forget-copy', '--data', path.join(root, 'b'), '--host', 'localhost:1', '--name', 'nope'], { encoding: 'utf8' });
+    ok('forgetting a copy that is not there says so and exits with an error', badCall.status === 1 && /holds no copy/.test(badCall.stderr), badCall.stderr);
+    const fg = spawnSync(process.execPath, ['--no-warnings', bin, 'forget-copy', '--data', path.join(root, 'b'), '--host', LH, '--name', 'lie1', '--save', proofFile], { encoding: 'utf8' });
+    const saved = fs.existsSync(proofFile) ? JSON.parse(fs.readFileSync(proofFile, 'utf8')) : null;
+    ok('forgetting the stopped copy succeeds, says it was stopped, and saves the proof of the two histories', fg.status === 0 && /was stopped/.test(fg.stderr) && saved && saved.at === 5 && (await cl.equivocation(saved.ours, saved.theirs, key.publicZ32)).ok === true, fg.stderr + (saved ? '' : ' (no proof file)'));
+    r = await copyOf('lie1'); ok('...and B no longer holds a copy', r.status === 404, r.text.slice(0, 100));
+    r = await followL('lie1'); ok('following again makes a new copy from what the home host says now (the rewritten history, 5 entries), not stopped', r.status === 200 && r.json.seq === 5, r.text.slice(0, 200));
+    r = await copyOf('lie1'); ok('...and it is not marked stopped', r.json.stopped === false && r.json.seq === 5); }
 
   // 3. a gap: entry 3 is missing from what is served
   { await build('lie2', base.map((s, i) => (i === 0 ? [s[0], s[1], Object.assign({}, s[2], { name: 'lie2' })] : s)));

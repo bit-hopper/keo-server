@@ -59,8 +59,8 @@ const clone = (x) => JSON.parse(JSON.stringify(x));
   ok('ok: a certificate that expires a minute from now', (await withCert(await I.signInCert(alice, { aud: AUD, now: T0 - 11 * HOUR, ttl: 11 * HOUR + MIN }))).ok === true);
   await refuses('refused: an expired certificate', withCert(await I.signInCert(alice, { aud: AUD, now: T0 - 13 * HOUR, ttl: HOUR })), 'expired');
   await refuses('refused: a certificate issued after the statement', withCert(await I.signInCert(alice, { aud: AUD, now: T0 + 10 * MIN })), 'after the statement');
-  await refuses('refused: a certificate for the extension\'s own origin', withCert(await I.signInCert(alice, { aud: 'chrome-extension://abcdefghijklmnop' })), 'another host');
-  await refuses('refused: a certificate for another host', withCert(await I.signInCert(alice, { aud: OTHER })), 'another host');
+  await refuses('refused: a certificate for the extension\'s own origin', withCert(await I.signInCert(alice, { aud: 'chrome-extension://abcdefghijklmnop', now: T0 - MIN })), 'another host');
+  await refuses('refused: a certificate for another host', withCert(await I.signInCert(alice, { aud: OTHER, now: T0 - MIN })), 'another host');
   // one passkey prompt for a list of hosts
   const THIRD = names.originOf('third.example');
   ok('ok: one certificate naming this host and others', (await withCert(await I.signInCert(alice, { aud: [OTHER, AUD, THIRD], now: T0 - MIN }))).ok === true);
@@ -181,6 +181,15 @@ const clone = (x) => JSON.parse(JSON.stringify(x));
   { const s3 = await mk(); await refuses('refused: a pin that answers something unknown', st.verifyStatement(s3.msg, s3.bundle, opts({ pin: async () => ({ status: 'maybe' }) })), 'could not be checked');
     await refuses('refused: a pin that throws', st.verifyStatement(s3.msg, s3.bundle, opts({ pin: async () => { throw new Error('disk'); } })), 'could not be checked');
     await refuses('refused: a fork', st.verifyStatement(s3.msg, s3.bundle, opts({ pin: async () => ({ status: 'fork', at: 1 }) })), 'disagrees'); }
+
+  // ---- a log that goes back in time is not an identity (the rule is in the verifier the extension and this host share)
+  { const gil = await I.makeIdentity({ time: T0 - 10 * HOUR }), gdev = await I.newDevice(T0 - 4 * HOUR), gcert = await I.signInCert(gil, { aud: AUD, now: T0 - MIN });
+    await I.logDeviceEvent(gil, 'add', { device: gdev.entry, time: T0 - 4 * HOUR });
+    const ok1 = await I.statement(gil, gcert, { purpose: 'keo-host-claim', aud: AUD, name: 'gil' }, { time: T0 });
+    ok('control: an identity whose log is in time order verifies', (await st.verifyStatement(ok1.msg, ok1.bundle, opts())).ok === true);
+    await I.logDeviceEvent(gil, 'remove', { deviceId: gdev.entry.id, time: T0 - 5 * HOUR });      // dated an hour before the event it follows
+    const back = await I.statement(gil, gcert, { purpose: 'keo-host-claim', aud: AUD, name: 'gil' }, { time: T0 });
+    await refuses('refused: an identity whose log has an event dated an hour before the one it follows', st.verifyStatement(back.msg, back.bundle, opts()), 'dated before an earlier event'); }
 
   done('statement');
 })().catch((e) => { console.error('CRASH', e); process.exit(1); });

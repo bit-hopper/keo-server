@@ -1,14 +1,30 @@
 #!/usr/bin/env node
 'use strict';
-// node bin/keo-server.js --data <folder> --host <name> [--port <n>] [--bind <address>] [--dev]
-//   --host   the name this host answers for (tinylil.world). With --dev it may be localhost:<port> and is the default.
-//   --bind   the address to listen on (default 127.0.0.1: put a TLS-terminating proxy in front for a real host)
+// node bin/keo-server.js --data <folder> --host <name> [--port <n>] [--bind <address>] [--dev] [--trust-proxy]
+//   --host         the name this host answers for (tinylil.world). With --dev it may be localhost:<port> and is the default.
+//   --bind         the address to listen on (default 127.0.0.1: put a TLS-terminating proxy in front for a real host)
+//   --trust-proxy  the client is the LAST address in X-Forwarded-For (for the rate limits). ONLY behind a proxy you run that always sets it.
+// node bin/keo-server.js forget-copy --data <folder> --host <home host> --name <constellation> [--save <file>]
+//   forget this host's copy of a constellation whose home is another host, and the "stopped" mark on it (see lib/mirror.js forget). If the copy
+//   was stopped, the proof of the two histories is printed (or saved to <file>) first. Safe while the host runs; it makes no copy by itself.
 // A real host is reached over https on the standard port; this program speaks plain http and expects that proxy.
-const { start } = require('../lib/server.js');
+const fs = require('fs'), path = require('path');
 const args = process.argv.slice(2), get = (k) => { const i = args.indexOf(k); return i >= 0 ? args[i + 1] : undefined; };
 const dataDir = get('--data');
-if (!dataDir) { console.error('usage: node bin/keo-server.js --data <folder> --host <name> [--port <n>] [--bind <address>] [--dev]'); process.exit(2); }
-start({ dataDir, host: get('--host'), port: +(get('--port') || 0), bind: get('--bind'), dev: args.includes('--dev') }).then((h) => {
+if (args[0] === 'forget-copy') {
+  const home = get('--host'), name = get('--name');
+  if (!dataDir || !home || !name || !fs.existsSync(path.join(dataDir, 'host.sqlite'))) { console.error('usage: node bin/keo-server.js forget-copy --data <folder of an existing host> --host <home host> --name <constellation> [--save <file>]'); process.exit(2); }
+  const { Store } = require('../lib/store.js'), mirror = require('../lib/mirror.js');
+  const store = new Store(path.join(dataDir, 'host.sqlite'));
+  const r = mirror.forget(store, home, name); store.close();
+  if (!r.ok) { console.error(r.error); process.exit(1); }
+  if (r.proof) { const text = JSON.stringify(r.proof, null, 1); if (get('--save')) fs.writeFileSync(get('--save'), text + '\n'); else console.log(text); }
+  console.error('forgot the copy of ' + home + '/c/' + name + (r.seq !== null ? ' (it held ' + r.seq + ' entries)' : '') + (r.wasStopped ? '; it was stopped, the proof of the two histories is ' + (get('--save') ? 'in ' + get('--save') : 'above') : '; it was not stopped'));
+  process.exit(0);
+}
+const { start } = require('../lib/server.js');
+if (!dataDir) { console.error('usage: node bin/keo-server.js --data <folder> --host <name> [--port <n>] [--bind <address>] [--dev] [--trust-proxy]\n       node bin/keo-server.js forget-copy --data <folder> --host <home host> --name <constellation> [--save <file>]'); process.exit(2); }
+start({ dataDir, host: get('--host'), port: +(get('--port') || 0), bind: get('--bind'), dev: args.includes('--dev'), trustProxy: args.includes('--trust-proxy') }).then((h) => {
   console.log('keo-server for ' + h.host + ' (' + h.origin + ') listening on ' + h.url);
   console.log('host key ' + h.hostKey.publicZ32);
 }).catch((e) => { console.error(e.message); process.exit(1); });

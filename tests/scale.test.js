@@ -25,7 +25,7 @@ const clone = (x) => JSON.parse(JSON.stringify(x));
   global.gc && global.gc();
 
   // ============================================================================================================
-  // 1. A long log in memory: the host's own path (submit), then a reader's (replay), no HTTP
+  // 1. A long log in memory: the home host's way of taking entries in (submit, state changed in place), then a reader's (replay), no HTTP
   // ============================================================================================================
   { const host = 'localhost:55001', AUD = names.originOf(host), key = await hk.generateHostKey(), book = new LogBook(), pin = (d, l) => book.offer(d, l);
     const people = []; for (let i = 0; i < 5; i++) { const id = await I.makeIdentity({ time: clock - 2 * HOUR }); people.push({ id, cert: await I.signInCert(id, { aud: AUD, now: clock - MIN }) }); }
@@ -37,7 +37,7 @@ const clone = (x) => JSON.parse(JSON.stringify(x));
       const who = people[i % 5];
       const fields = i === 0 ? { cx: null, type: 'genesis', body: { name: 'long', host, policy: { join: 'open' } } } : i < 5 ? { cx: state.cx, type: 'member-join', body: {} } : { cx: state.cx, type: 'post', body: { kind: 'text', text: 'entry ' + i + ' ' + 'x'.repeat(200) } };
       const s = await I.statement(who.id, who.cert, Object.assign({ purpose: cl.EVENT_PURPOSE, aud: AUD }, fields), { time: clock });
-      const x = await cl.submit(state, s.msg, s.bundle, { host, hostKey: key, pin, now: clock });
+      const x = await cl.submit(state, s.msg, s.bundle, { host, hostKey: key, pin, now: clock, inPlace: true });
       if (!x.ok) { ok('entry ' + i + ' was taken in', false, x.error); break; }
       state = x.state; entries.push(x.entry); bundles[s.msg.hello.bundle] = s.bundle;
       each.push(Number(process.hrtime.bigint() - ti) / 1e6);
@@ -53,7 +53,7 @@ const clone = (x) => JSON.parse(JSON.stringify(x));
     console.log('               reduced state as JSON ' + mb(stateBytes) + ' MB (it holds every event id and every post), entries as JSON ' + mb(logBytes) + ' MB, process RSS grew ' + mb(process.memoryUsage().rss - rss0) + ' MB');
     { const avg = (xs) => xs.reduce((p, c) => p + c, 0) / xs.length, early = avg(each.slice(10, 510)), late = avg(each.slice(-500));
       console.log('     measured: one more entry cost ' + early.toFixed(1) + ' ms on average among entries 10-510 and ' + late.toFixed(1) + ' ms among the last 500 (the same author certificates throughout)');
-      ok('the cost of one more entry does not grow with the log: the last 500 cost less than three times the early ones (no quadratic cliff up to ' + N_INPROC + ')', late < 3 * early + 5, early.toFixed(1) + ' vs ' + late.toFixed(1)); }
+      ok('the cost of one more entry does not grow with the log: the last 500 cost less than 1.5 times the early ones (no quadratic cost up to ' + N_INPROC + ')', late < 1.5 * early, early.toFixed(1) + ' vs ' + late.toFixed(1)); }
   }
 
   // ============================================================================================================
@@ -65,11 +65,15 @@ const clone = (x) => JSON.parse(JSON.stringify(x));
     const send = async (who, cx, type, body) => kitA.call('POST', '/c/http/events', { body: await kitA.say(who, A.origin, { purpose: cl.EVENT_PURPOSE, cx, type, body }) });
     let r = await send(alice, null, 'genesis', { name: 'http', host: A.host, policy: { join: 'open' } }); const cx = r.json.cx;
     await send(bob, cx, 'member-join', {});
-    const rss0 = process.memoryUsage().rss; let t0 = Date.now(), bad = 0, slowest = 0;
-    for (let i = 0; i < N_HTTP - 2; i++) { const t = Date.now(); r = await send(i % 2 ? alice : bob, cx, 'post', { kind: 'text', text: 'http ' + i }); slowest = Math.max(slowest, Date.now() - t); if (r.status !== 200) bad++; }
+    const rss0 = process.memoryUsage().rss; let t0 = Date.now(), bad = 0, slowest = 0; const posted = [];
+    for (let i = 0; i < N_HTTP - 2; i++) { const t = Date.now(); r = await send(i % 2 ? alice : bob, cx, 'post', { kind: 'text', text: 'http ' + i }); slowest = Math.max(slowest, Date.now() - t); posted.push(Date.now() - t); if (r.status !== 200) bad++; }
     const tPost = Date.now() - t0;
     ok(N_HTTP + ' entries are posted over HTTP, one after another, all taken in', bad === 0, 'failed ' + bad);
-    const first = []; { const probeEvery = 200; /* spaced samples of the cost of one more post at different log lengths */ }
+    { const avg = (xs) => xs.reduce((p, c) => p + c, 0) / xs.length, early = avg(posted.slice(10, 210)), late = avg(posted.slice(-200));
+      console.log('     measured: one more post over HTTP cost ' + early.toFixed(1) + ' ms on average among posts 10-210 and ' + late.toFixed(1) + ' ms among the last 200 (' + N_HTTP + ' entries)');
+      ok('the cost of one more post over HTTP does not grow with the log: the last 200 cost less than 1.5 times the early ones', late < 1.5 * early + 1, early.toFixed(1) + ' vs ' + late.toFixed(1)); }
+    { const row = A.store.db.prepare('SELECT length(state) AS n, state FROM cx').get(), ev = A.store.db.prepare('SELECT COUNT(*) AS c FROM events').get().c;
+      ok('the stored state of the constellation stays small: it holds no event ids and no posts (' + row.n + ' bytes after ' + N_HTTP + ' entries), and the ids are in their own table', row.n < 2000 && !('seen' in JSON.parse(row.state)) && !('posts' in JSON.parse(row.state)) && ev === N_HTTP, 'state bytes ' + row.n + ', events ' + ev); }
     t0 = Date.now(); let pages = 0, got = 0, after = 0;
     for (;;) { const pg = (await kitA.call('GET', '/c/http/log?after=' + after + '&limit=200')).json; pages++; got += pg.entries.length; if (pg.entries.length < 200) break; after = pg.entries[pg.entries.length - 1].receipt.seq; }
     const tRead = Date.now() - t0;

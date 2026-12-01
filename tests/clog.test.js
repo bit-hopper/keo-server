@@ -216,5 +216,61 @@ const clone = (x) => JSON.parse(JSON.stringify(x));
     ok('a reader that knows of the removal still applies what was received before it', l2.ok === true && l2.disputed.length === 0 && l2.state.posts.length === 2, JSON.stringify(l2.disputed));
   }
 
+  // ---- CHARACTERISED, not endorsed (DESIGN.md section 15, finding 2): the time of a device removal is whatever the owner of the identity wrote
+  // in the log event, so a removal dated BEFORE a post makes a reader judge that post as made by a removed device, however long ago the host took it in.
+  { const olive = await I.makeIdentity({ time: T0 - 20 * HOUR }), frank = await I.makeIdentity({ time: T0 - 20 * HOUR });
+    const O = { id: olive, cert: await I.signInCert(olive, { aud: AUD, now: T0 - 8 * HOUR }) }, F = { id: frank, cert: await I.signInCert(frank, { aud: AUD, now: T0 - 8 * HOUR }) };
+    let s4 = cl.emptyState(HOST); const en4 = [], bu4 = {}, hostBook = new LogBook();
+    const put = async (who, type, body, at) => { const m = await I.statement(who.id, who.cert, { purpose: cl.EVENT_PURPOSE, aud: AUD, cx: s4.cx, type, body }, { time: at });
+      const x = await cl.submit(s4, m.msg, m.bundle, { host: HOST, hostKey, pin: (d, l) => hostBook.offer(d, l), now: at }); if (x.ok) { s4 = x.state; en4.push(x.entry); bu4[m.msg.hello.bundle] = m.bundle; } return x; };
+    const tG = T0 - 3 * HOUR, tJ = T0 - 150 * MIN, tP = T0;
+    ok('setup: a genesis, a join and a post, taken in by the home host in the order they were received', (await put(O, 'genesis', { name: 'late', host: HOST, policy: { join: 'open' } }, tG)).ok && (await put(F, 'member-join', {}, tJ)).ok && (await put(F, 'post', { kind: 'text', text: 'I said this' }, tP)).ok && s4.posts.length === 1);
+    const replayWith = async (log, entries) => { const rb = new LogBook(); await rb.offer(frank.did, log); return cl.replay(entries, bu4, { host: HOST, hostKeyZ32: hostKey.publicZ32, pin: (d, l) => rb.offer(d, l) }); };
+    const honest = JSON.parse(JSON.stringify(frank.log));
+    ok('a reader who has only the log as it was sees all three applied', (await replayWith(honest, en4)).disputed.length === 0);
+    // the owner of frank's identity now signs the removal of frank's device, dated an hour BEFORE the post was received
+    await I.logDeviceEvent(frank, 'remove', { deviceId: frank.devEntry.id, time: tP - HOUR });
+    const back = await replayWith(frank.log, en4);
+    ok('CHARACTERISED: a reader who has the log with the back-dated removal disputes the post made after it (a person can deny a past post), and it keeps its place in the chain but has no effect',
+      back.ok === true && back.disputed.length === 1 && back.disputed[0].seq === 3 && /removed/.test(back.disputed[0].error) && back.state.seq === 3 && back.state.posts.length === 0, JSON.stringify(back.disputed));
+    ok('...while the join that was received before the removal is still applied', back.state.members[frank.did] !== undefined);
+    // control: a removal dated AFTER the post changes nothing about it
+    const frank2 = await I.makeIdentity({ time: T0 - 20 * HOUR }); frank2.log = JSON.parse(JSON.stringify(honest)); frank2.did = frank.did; frank2.keyId = frank.keyId; frank2.auth = frank.auth; frank2.devEntry = frank.devEntry;
+    await I.logDeviceEvent(frank2, 'remove', { deviceId: frank.devEntry.id, time: tP + HOUR });
+    const after = await replayWith(frank2.log, en4);
+    ok('control: a removal dated after the post disputes nothing', after.ok === true && after.disputed.length === 0 && after.state.posts.length === 1, JSON.stringify(after.disputed)); }
+
+  // ---- taking entries in without copying the state (the host's, a pull's and a replay's way), and a state that does not hold every id
+  { const ictx = Object.assign({}, rctx, { inPlace: true });
+    let s = cl.emptyState(HOST), same = true, applied = true;
+    for (const e of entries) { const x = await cl.verifyEntry(s, e, bundles, ictx); if (x.ok !== true || x.state !== s) same = false; if (!x.applied) applied = false; }
+    ok('in place: every entry is applied to the very state it was given (nothing copied) and nothing is disputed', same && applied && s.disputed.length === 0);
+    ok('...and the result is exactly the home host\'s state', kd.canonicalJson(s) === kd.canonicalJson(state));
+    const k = entries.length >> 1; let s2 = cl.emptyState(HOST);
+    for (const e of entries.slice(0, k)) await cl.verifyEntry(s2, e, bundles, ictx);
+    const before = kd.canonicalJson(s2);
+    const bad = Object.assign({}, entries[k], { receipt: Object.assign({}, entries[k].receipt, { prev: 'A'.repeat(43) }) });
+    const x = await cl.verifyEntry(s2, bad, bundles, ictx);
+    ok('in place: an entry refused for its link leaves the state as it was', x.ok === false && kd.canonicalJson(s2) === before, x.error);
+    const y = await cl.verifyEntry(s2, entries[k], bundles, ictx);
+    ok('...and the right entry still goes in afterwards', y.ok === true && y.applied === true && s2.seq === k + 1); }
+  { // a light state (what a home host keeps in its row): no ids and no posts, the database says whether an event is known
+    const known = new Set(), light = cl.emptyState(HOST, { light: true });
+    ok('a light state holds no event ids and no posts', !('seen' in light) && !('posts' in light));
+    const lctx = Object.assign({}, rctx, { inPlace: true, knows: (id) => known.has(id) });
+    let good = true;
+    for (const e of entries) { const x = await cl.verifyEntry(light, e, bundles, lctx); if (!x.ok || !x.applied) { good = false; break; } known.add(e.receipt.event); }
+    ok('a light state takes the whole log in, with the same members, head and counts as the full one', good && light.seq === state.seq && light.head === state.head && kd.canonicalJson(light.members) === kd.canonicalJson(state.members) && !('seen' in light) && !('posts' in light));
+    const old = entries.find((e) => e.msg.hello.type === 'post'); clock += SEC;
+    const dup = await forge(light, old.msg);
+    const x = await cl.verifyEntry(light, dup, bundles, lctx);
+    ok('a light state refuses a replayed event through ctx.knows (already in the log)', x.ok === true && x.applied === false && /already in the log/.test(x.error), x.error);
+    const light2 = cl.emptyState(HOST, { light: true });
+    for (const e of entries.slice(0, entries.indexOf(old) + 1)) await cl.verifyEntry(light2, e, bundles, { host: HOST, hostKeyZ32: hostKey.publicZ32, pin: rctx.pin, inPlace: true });
+    const dup2 = await forge(light2, old.msg);
+    const z = await cl.verifyEntry(light2, dup2, bundles, { host: HOST, hostKeyZ32: hostKey.publicZ32, pin: rctx.pin, inPlace: true });
+    ok('control: with no ctx.knows a light state cannot tell (so a host that forgets to give it would accept the replay)', z.ok === true && z.applied === true); }
+  ok('the default way does not touch the state it is given: after all the checks above the full state is still the home host\'s', kd.canonicalJson(full.state) === kd.canonicalJson(state));
+
   done('clog');
 })().catch((e) => { console.error('CRASH', e); process.exit(1); });
