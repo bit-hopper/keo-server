@@ -329,6 +329,40 @@
   // strict rule would make an honest log fail everywhere. It does NOT stop a removal being dated hours before it was made when the log's last event is
   // older than that: for that a reader must also count from when it FIRST SAW the event. 0 makes the rule strict.
   var EVENT_TIME_SKEW_MS = 10 * 60 * 1000;
+  // The latest time written in a log so far (the inception's, then the largest of each event's): what verifyLog holds the next event to. NaN
+  // when nothing in it has a valid time. Reads times only; it does not check the log, so a caller that cares has run verifyLog first.
+  function latestEventTime(log) {
+    var latest = Date.parse(log && log.inception && log.inception.time), events = (log && Array.isArray(log.events)) ? log.events : [];
+    for (var i = 0; i < events.length; i++) {
+      var t = events[i] && events[i].event && typeof events[i].event.time === 'string' ? Date.parse(events[i].event.time) : NaN;
+      if (t > 0 && (!(latest > 0) || t > latest)) latest = t;
+    }
+    return latest;
+  }
+  // Whether THIS device's clock lets it write a new event onto `log` now, so that the log still passes verifyLog everywhere. null when it does,
+  // otherwise { kind, minutes, error } with `error` a sentence for the person. `otherClocks` are clock readings (ISO strings) of the OTHER device
+  // taken earlier (the new device's request carries the time it was made); a reading in the future of this clock is a clock that is ahead.
+  // What it CANNOT see, and must not be taken to: this device's own clock running ahead of the true time (a device alone has nothing to compare
+  // with, and a request's age is the delay of the person carrying it), or the other device's clock running behind. It only holds a device to the
+  // same rule verifyLog applies, and to the other device's clock where that was given. Not for judging a time somebody else wrote.
+  function newEventTimeError(log, nowMs, otherClocks) {
+    if (!(nowMs > 0)) return { kind: 'no-clock', minutes: 0, error: 'This device has no usable clock, so a change to the identity cannot be dated.' };
+    var latest = latestEventTime(log);
+    if (latest > 0 && nowMs < latest - EVENT_TIME_SKEW_MS) {
+      var behind = Math.ceil((latest - nowMs) / 60000);
+      return { kind: 'behind', minutes: behind, error: 'This device\'s clock is about ' + behind + ' minutes behind the latest change recorded for this identity, so a new change cannot be dated correctly. ' +
+        'Check the date and time on this device, and on the device that made the last change, then try again.' };
+    }
+    var others = Array.isArray(otherClocks) ? otherClocks : [];
+    for (var i = 0; i < others.length; i++) {
+      var t = typeof others[i] === 'string' ? Date.parse(others[i]) : NaN;
+      if (t > 0 && t > nowMs + EVENT_TIME_SKEW_MS) {
+        var ahead = Math.ceil((t - nowMs) / 60000);
+        return { kind: 'other-ahead', minutes: ahead, error: 'The other device\'s clock is about ' + ahead + ' minutes ahead of this one. Set the right date and time on both devices, then try again.' };
+      }
+    }
+    return null;
+  }
   // Two P-256 public keys are the same key when x and y are (kty and crv are fixed by isPublicEcJwk).
   function sameKey(a, b) { return !!a && !!b && a.x === b.x && a.y === b.y; }
 
@@ -445,6 +479,7 @@
   return {
     addAuthorityEvent: addAuthorityEvent, addDeviceEvent: addDeviceEvent, removeAuthorityEvent: removeAuthorityEvent, removeDeviceEvent: removeDeviceEvent,
     verifyLog: verifyLog, compareLogs: compareLogs, listedKeys: listedKeys, isPublicEcJwk: isPublicEcJwk,
+    latestEventTime: latestEventTime, newEventTimeError: newEventTimeError, EVENT_TIME_SKEW_MS: EVENT_TIME_SKEW_MS,
     verifySignature: verifySignature, rawMessage: rawMessage, RAW_SCHEME: RAW_SCHEME, PURPOSES: PURPOSES, KEY_KINDS: KEY_KINDS,
     b64u: b64u, unb64u: unb64u, z32encode: z32encode, z32decode: z32decode,
     canonicalJson: canonicalJson, sha256: sha256, eventHash: eventHash,
