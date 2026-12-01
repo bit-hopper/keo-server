@@ -323,6 +323,12 @@
   }
 
   var EVENT_TYPES = ['add-authority', 'add-device', 'remove-authority', 'remove-device'];
+  // An event's `time` is whatever the signer's device wrote, and a reader uses it to say WHEN a device was removed (a statement made before that
+  // moment still counts). So a log may not go back in time: an event may not be dated more than this before the latest time an earlier event (or the
+  // inception) carries. The allowance is for two of a person's own devices whose clocks differ (the event is signed on whichever device they are on): a
+  // strict rule would make an honest log fail everywhere. It does NOT stop a removal being dated hours before it was made when the log's last event is
+  // older than that: for that a reader must also count from when it FIRST SAW the event. 0 makes the rule strict.
+  var EVENT_TIME_SKEW_MS = 10 * 60 * 1000;
   // Two P-256 public keys are the same key when x and y are (kty and crv are fixed by isPublicEcJwk).
   function sameKey(a, b) { return !!a && !!b && a.x === b.x && a.y === b.y; }
 
@@ -342,6 +348,7 @@
     st.revokedDevices = [];
     var goneKeys = [];                // { id, jwk } of every key removed so far: a key may not come back under a new id
     var last = log.inception, lastSeq = 0, events = log.events || [];
+    var latestTime = Date.parse(log.inception && log.inception.time);       // the latest time written so far (NaN if the inception has none)
     if (!Array.isArray(events)) return fail('events is not a list', 1);
     for (var i = 0; i < events.length; i++) {
       var e = events[i] && events[i].event, sigs = events[i] && events[i].sigs, at = i + 1;
@@ -350,6 +357,10 @@
       if (e.seq !== lastSeq + 1) return fail('event ' + at + ' does not follow the last event (seq)', at);
       var lastHash = b64u(await eventHash(last));
       if (e.prev !== lastHash) return fail('event ' + at + ' does not point at the last event (prev)', at);
+      var evTime = typeof e.time === 'string' ? Date.parse(e.time) : NaN;
+      if (!(evTime > 0)) return fail('event ' + at + ' has no valid time', at);
+      if (latestTime > 0 && evTime < latestTime - EVENT_TIME_SKEW_MS) return fail('event ' + at + ' is dated before an earlier event', at);
+      if (!(latestTime > 0) || evTime > latestTime) latestTime = evTime;
       var addAuth = e.type === 'add-authority', removeAuth = e.type === 'remove-authority', removing = removeAuth || e.type === 'remove-device';
       // (set explicitly: a bare `var dev` would keep the value of the previous event, and a removal would push that device again)
       var key = null, dev = undefined, goneKey = null, goneDev = null;
