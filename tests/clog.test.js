@@ -195,7 +195,9 @@ const clone = (x) => JSON.parse(JSON.stringify(x));
     ok('chains: same, extended, shorter, new', cl.compareChains(c1, c1).status === 'same' && cl.compareChains(c1.slice(0, 3), c1).status === 'extended' && cl.compareChains(c1, c1.slice(0, 3)).status === 'shorter' && cl.compareChains(null, c1).status === 'new'); }
 
   // ---- time: offline authors and removed devices
-  { let st2 = cl.emptyState(HOST); const en2 = [], bu2 = {}, b3 = new LogBook(); let t = T0 + 10 * HOUR;
+  { let st2 = cl.emptyState(HOST); const en2 = [], bu2 = {}; let t = T0 + 10 * HOUR;
+    let bookAt = t;   // the book's clock (simulated): when the host first sees a log event
+    const b3 = new LogBook(null, 0, () => bookAt);
     const erin = await I.makeIdentity({ time: t - 9 * HOUR }), E = { id: erin, cert: await I.signInCert(erin, { aud: AUD, now: t - 8 * HOUR }) };   // valid until t + 4 h
     const put = async (type, body, o) => { o = o || {}; const s = await I.statement(erin, o.cert || E.cert, { purpose: cl.EVENT_PURPOSE, aud: AUD, cx: st2.cx, type, body }, { time: o.time === undefined ? t : o.time, device: o.device });
       const x = await cl.submit(st2, s.msg, s.bundle, { host: HOST, hostKey, pin: (d, l) => b3.offer(d, l), now: o.now === undefined ? t : o.now }); if (x.ok) { st2 = x.state; en2.push(x.entry); bu2[s.msg.hello.bundle] = s.bundle; } return x; };
@@ -207,6 +209,7 @@ const clone = (x) => JSON.parse(JSON.stringify(x));
     await I.logDeviceEvent(erin, 'remove', { deviceId: erin.devEntry.id, time: t + MIN });
     const late = await I.statement(erin, E.cert, { purpose: cl.EVENT_PURPOSE, aud: AUD, cx: st2.cx, type: 'post', body: { kind: 'text', text: 'from the lost device' } }, { time: t + 30 * SEC });
     // (the host must know of the removal to refuse: it learns the longer log from another statement, or from the owner)
+    bookAt = t + 2 * MIN;   // the host hears of the removal two minutes after it was dated (and 3 minutes before the post below arrives)
     await b3.offer(erin.did, erin.log);
     await refuses('a post by a device whose removal the host already knows of, arriving after the removal', cl.submit(st2, late.msg, late.bundle, { host: HOST, hostKey, pin: (d, l) => b3.offer(d, l), now: t + 5 * MIN }), 'removed');
     ok('...but the same post is taken in when it arrives before the removal', (await cl.submit(st2, late.msg, late.bundle, { host: HOST, hostKey, pin: (d, l) => b3.offer(d, l), now: t + 40 * SEC })).ok === true);
@@ -216,8 +219,9 @@ const clone = (x) => JSON.parse(JSON.stringify(x));
     ok('a reader that knows of the removal still applies what was received before it', l2.ok === true && l2.disputed.length === 0 && l2.state.posts.length === 2, JSON.stringify(l2.disputed));
   }
 
-  // ---- CHARACTERISED, not endorsed (DESIGN.md section 15, finding 2): the time of a device removal is whatever the owner of the identity wrote
-  // in the log event, so a removal dated BEFORE a post makes a reader judge that post as made by a removed device, however long ago the host took it in.
+  // ---- DESIGN.md section 15, finding 2 (option (b)): the date in a device removal is whatever the owner of the identity wrote, so a removal counts
+  // from the later of that date and the time the reader FIRST SAW the removal. Dated before a post, it can no longer make a reader dispute a post that was
+  // received before the reader knew of the removal (it used to: a person could deny a past post by back-dating).
   { const olive = await I.makeIdentity({ time: T0 - 20 * HOUR }), frank = await I.makeIdentity({ time: T0 - 20 * HOUR });
     const O = { id: olive, cert: await I.signInCert(olive, { aud: AUD, now: T0 - 8 * HOUR }) }, F = { id: frank, cert: await I.signInCert(frank, { aud: AUD, now: T0 - 8 * HOUR }) };
     let s4 = cl.emptyState(HOST); const en4 = [], bu4 = {}, hostBook = new LogBook();
@@ -225,15 +229,21 @@ const clone = (x) => JSON.parse(JSON.stringify(x));
       const x = await cl.submit(s4, m.msg, m.bundle, { host: HOST, hostKey, pin: (d, l) => hostBook.offer(d, l), now: at }); if (x.ok) { s4 = x.state; en4.push(x.entry); bu4[m.msg.hello.bundle] = m.bundle; } return x; };
     const tG = T0 - 3 * HOUR, tJ = T0 - 150 * MIN, tP = T0;
     ok('setup: a genesis, a join and a post, taken in by the home host in the order they were received', (await put(O, 'genesis', { name: 'late', host: HOST, policy: { join: 'open' } }, tG)).ok && (await put(F, 'member-join', {}, tJ)).ok && (await put(F, 'post', { kind: 'text', text: 'I said this' }, tP)).ok && s4.posts.length === 1);
-    const replayWith = async (log, entries) => { const rb = new LogBook(); await rb.offer(frank.did, log); return cl.replay(entries, bu4, { host: HOST, hostKeyZ32: hostKey.publicZ32, pin: (d, l) => rb.offer(d, l) }); };
+    // a reader whose book first sees `log` at `seenAt` (ms, simulated)
+    const replayWith = async (log, entries, seenAt) => { const rb = new LogBook(null, 0, () => seenAt === undefined ? T0 + 5 * HOUR : seenAt); await rb.offer(frank.did, log); return cl.replay(entries, bu4, { host: HOST, hostKeyZ32: hostKey.publicZ32, pin: (d, l) => rb.offer(d, l) }); };
     const honest = JSON.parse(JSON.stringify(frank.log));
     ok('a reader who has only the log as it was sees all three applied', (await replayWith(honest, en4)).disputed.length === 0);
     // the owner of frank's identity now signs the removal of frank's device, dated an hour BEFORE the post was received
     await I.logDeviceEvent(frank, 'remove', { deviceId: frank.devEntry.id, time: tP - HOUR });
     const back = await replayWith(frank.log, en4);
-    ok('CHARACTERISED: a reader who has the log with the back-dated removal disputes the post made after it (a person can deny a past post), and it keeps its place in the chain but has no effect',
-      back.ok === true && back.disputed.length === 1 && back.disputed[0].seq === 3 && /removed/.test(back.disputed[0].error) && back.state.seq === 3 && back.state.posts.length === 0, JSON.stringify(back.disputed));
-    ok('...while the join that was received before the removal is still applied', back.state.members[frank.did] !== undefined);
+    ok('a reader that first sees the back-dated removal AFTER the post was received applies the post (a person cannot deny a past post by back-dating a removal)',
+      back.ok === true && back.disputed.length === 0 && back.state.posts.length === 1 && back.state.members[frank.did] !== undefined, JSON.stringify(back.disputed));
+    const early = await replayWith(frank.log, en4, tP - 30 * MIN);
+    ok('...but a reader whose book had the removal 30 minutes before the post was received disputes the post (it keeps its place in the chain but has no effect)',
+      early.ok === true && early.disputed.length === 1 && early.disputed[0].seq === 3 && /removed/.test(early.disputed[0].error) && early.state.seq === 3 && early.state.posts.length === 0, JSON.stringify(early.disputed));
+    ok('...while the join that was received before it was seen is still applied', early.state.members[frank.did] !== undefined);
+    const exact = await replayWith(frank.log, en4, tP);
+    ok('a reader that first saw the removal at the very moment the post was received disputes the post (the boundary counts as removed)', exact.ok === true && exact.disputed.length === 1 && exact.disputed[0].seq === 3, JSON.stringify(exact.disputed));
     // control: a removal dated AFTER the post changes nothing about it
     const frank2 = await I.makeIdentity({ time: T0 - 20 * HOUR }); frank2.log = JSON.parse(JSON.stringify(honest)); frank2.did = frank.did; frank2.keyId = frank.keyId; frank2.auth = frank.auth; frank2.devEntry = frank.devEntry;
     await I.logDeviceEvent(frank2, 'remove', { deviceId: frank.devEntry.id, time: tP + HOUR });

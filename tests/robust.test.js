@@ -50,6 +50,9 @@ function rng(seed) { let s = seed >>> 0; return () => { s = (s + 0x6D2B79F5) >>>
   await H.close();
   H = await mk('a', { port });
   ok('the host was restarted on the same port and has the longer log in its book', H.port === port && H.book.get(dana.id.did) && H.book.get(dana.id.did).events.length === 2);
+  { const row = JSON.parse(H.store.db.prepare('SELECT log FROM logbook WHERE did = ?').get(dana.id.did).log);
+    ok('the book kept WHEN it first saw each event across the restart (the first at the first session, the removal 40 minutes later: not the dates in the events)',
+      Array.isArray(row.seenAt) && row.seenAt.length === 2 && row.seenAt[0] === T - 60 * MIN && row.seenAt[1] === T - 20 * MIN && Date.parse(row.events[1].event.time) === T - 30 * MIN, JSON.stringify(row.seenAt)); }
   r = await call('POST', '/session', { body: await asDev2(L1) });
   ok('AFTER the restart the removed device showing the old log is still refused as removed', r.status === 401 && /removed/.test(r.json.error), r.text.slice(0, 160));
   r = await call('POST', '/session', { body: await I.statement({ ...dana.id, log: L1 }, cert0, { purpose: 'keo-host-session', aud: AUD }, { time: clock }) });

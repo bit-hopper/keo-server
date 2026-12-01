@@ -138,7 +138,8 @@ const clone = (x) => JSON.parse(JSON.stringify(x));
     ok('removal does not touch the identity\'s other device', (await (async () => { const c = await I.signInCert(bob, { aud: AUD, now: T0 - MIN }); const y = await I.statement(bob, c, { purpose: 'keo-host-claim', aud: AUD, name: 'bob' }, { time: T0 }); return st.verifyStatement(y.msg, y.bundle, opts()); })()).ok === true);
   }
   { // the log book: a removed device shows the log from BEFORE its removal
-    const book = new LogBook(), pin = (did, log) => book.offer(did, log);
+    // the book's clock is the test's simulated one: the host learns the longer log a minute before the removed device's statement is received
+    const book = new LogBook(null, 0, () => T0 - MIN), pin = (did, log) => book.offer(did, log);
     const newer = await I.statement(bob, await I.signInCert(bob, { aud: AUD, now: T0 - MIN }), { purpose: 'keo-host-claim', aud: AUD, name: 'bob' }, { time: T0 });
     ok('the host learns the longer log from a statement that carries it', (await st.verifyStatement(newer.msg, newer.bundle, opts({ pin }))).ok === true && book.get(bob.did).events.length === 2);
     const stale = clone(sOld);                                         // the stale one: made by the removed device, shows the older log
@@ -176,6 +177,48 @@ const clone = (x) => JSON.parse(JSON.stringify(x));
     ok('log book: a longer log is "extended" and is kept', r.status === 'extended' && lb.get(bob.did).events.length === 2, JSON.stringify(r.status));
     ok('log book: the same log again is "same"', (await lb.offer(bob.did, bob.log)).status === 'same');
     const mine = lb.get(bob.did); ok('log book: what it keeps is a copy, not the object of the caller', mine !== bob.log && mine.events !== bob.log.events); }
+
+  // ---- a removal counts from when it was FIRST SEEN, not from the date written in it (DESIGN.md section 15, finding 2, option (b))
+  { let bookAt = T0 - 5 * HOUR; const lb = new LogBook(null, 0, () => bookAt), shortLog = { inception: bob.log.inception, sigs: bob.log.sigs, events: bob.log.events.slice(0, 1) };
+    const r1 = await lb.offer(bob.did, shortLog);
+    ok('log book: a first log stamps each of its events with the book\'s clock', r1.status === 'new' && r1.seenAt.length === 1 && r1.seenAt[0] === T0 - 5 * HOUR, JSON.stringify(r1.seenAt));
+    bookAt = T0 - 2 * HOUR;
+    const r2 = await lb.offer(bob.did, bob.log);
+    ok('log book: a longer log keeps the first stamp and stamps only the new event', r2.status === 'extended' && r2.seenAt.length === 2 && r2.seenAt[0] === T0 - 5 * HOUR && r2.seenAt[1] === T0 - 2 * HOUR, JSON.stringify(r2.seenAt));
+    bookAt = T0;
+    const r3 = await lb.offer(bob.did, bob.log);
+    ok('log book: the same log again changes no stamp', r3.status === 'same' && JSON.stringify(r3.seenAt) === JSON.stringify(r2.seenAt));
+    const r4 = await lb.offer(bob.did, shortLog);
+    ok('log book: a shorter log is answered with the KEPT log and its stamps, and the kept log carries no stamps of its own', r4.status === 'shorter' && r4.kept.events.length === 2 && !('seenAt' in r4.kept) && JSON.stringify(r4.seenAt) === JSON.stringify(r2.seenAt));
+    ok('log book: get() gives the log as the rest of the code knows it, without stamps', !('seenAt' in lb.get(bob.did)) && lb.get(bob.did).events.length === 2);
+    const legacy = new Map([[bob.did, { inception: bob.log.inception, sigs: bob.log.sigs, events: bob.log.events }]]), lg = new LogBook(legacy, 0, () => T0);
+    ok('log book: a record kept before stamps existed answers with null stamps (judged by the events\' own times)', (await lg.offer(bob.did, bob.log)).seenAt.every((x) => x === null));
+    { const one = new LogBook(null, 1, () => T0); await one.offer(bob.did, shortLog);
+      const full = await one.offer('did:keo:other', shortLog);
+      ok('log book: a "full" answer carries no stamps', full.status === 'full' && !('seenAt' in full), JSON.stringify(full));
+      const dev9 = await I.newDevice(T0 - 4 * HOUR), forkId = { ...bob, log: { inception: bob.log.inception, sigs: bob.log.sigs, events: [] } };
+      await I.logDeviceEvent(forkId, 'add', { device: dev9.entry, time: T0 - 4 * HOUR });
+      const fk = await one.offer(bob.did, forkId.log);
+      ok('log book: a "fork" answer carries no stamps', fk.status === 'fork' && !('seenAt' in fk), JSON.stringify(fk)); } }
+  { // one identity whose only device is removed with a removal DATED three hours before it was written; its statement was received long before
+    const carol = await I.makeIdentity({ time: T0 - 8 * HOUR }), tMade = T0 - 3 * HOUR, tRecv = tMade + MIN;
+    const cc = await I.signInCert(carol, { aud: AUD, now: tMade });
+    await I.logDeviceEvent(carol, 'remove', { deviceId: carol.devEntry.id, time: tMade - HOUR });                    // the owner writes tMade - 1 h on it
+    // (made after the removal was written, so that the statement's proof carries it)
+    const remade = await I.statement(carol, cc, { purpose: 'keo-host-claim', aud: AUD, name: 'carol' }, { time: tMade });
+    const j = (received, pin) => st.verifyStatement(remade.msg, remade.bundle, opts({ received, maxQueue: 24 * HOUR, pin }));
+    ok('setup: the proof shows a removal that is dated before the statement', st.removalTimes(remade.bundle).get(st.jwkText(carol.dev.jwk)) === tMade - HOUR && remade.bundle.events.length === 1);
+    ok('control: with no log book (so judged by the date in the log alone) the statement is refused as removed', (await j(tRecv)).ok === false && /removed/.test((await j(tRecv)).error));
+    const seenAt = (t) => { const b = new LogBook(null, 0, () => t); return { b, pin: (d, l) => b.offer(d, l) }; };
+    { const { pin } = seenAt(T0); const x = await j(tRecv, pin);
+      ok('a reader that first saw the removal AFTER it received the statement keeps the statement (the back-dated removal does not reach it)', x.ok === true, JSON.stringify(x)); }
+    { const { pin } = seenAt(tRecv); await refuses('...but a reader that saw the removal at the very moment it received the statement refuses it', j(tRecv, pin), 'removed'); }
+    { const { pin } = seenAt(tRecv - MIN); await refuses('...and one that saw it before refuses it', j(tRecv, pin), 'removed'); }
+    { const { pin } = seenAt(T0); await refuses('...and a statement received after the removal was first seen is refused', j(T0 + MIN, pin), 'removed'); }
+    { const b = new LogBook(null, 0, () => T0); const pin = async (d, l) => { const r = await b.offer(d, l); delete r.seenAt; return r; };
+      await refuses('a pin that gives no first-seen times judges by the date in the log (the old behaviour: it can be back-dated)', j(tRecv, pin), 'removed'); }
+    { const legacy = new Map([[carol.did, { inception: carol.log.inception, sigs: carol.log.sigs, events: carol.log.events }]]), b = new LogBook(legacy, 0, () => T0);
+      await refuses('a record kept before stamps existed is judged by the date in the log (the cautious way: it refuses)', j(tRecv, (d, l) => b.offer(d, l)), 'removed'); } }
 
   // ---- the pin refuses anything it cannot place
   { const s3 = await mk(); await refuses('refused: a pin that answers something unknown', st.verifyStatement(s3.msg, s3.bundle, opts({ pin: async () => ({ status: 'maybe' }) })), 'could not be checked');

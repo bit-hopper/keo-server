@@ -25,7 +25,8 @@ const clone = (x) => JSON.parse(JSON.stringify(x));
   const urls = {};                                           // host name -> where to reach it on this machine
   const resolve = (h) => urls[h];
   const mk = async (dir, o) => { const h = await start(Object.assign({ dataDir: path.join(root, dir), dev: true, now: () => clock, resolve }, o)); urls[h.host] = h.url; return h; };
-  let A = await mk('a'), B = await mk('b', { federation: { timeoutMs: 2000 } });
+  // (pullGapMs is long on purpose: this file drives every pull by a follow, so a poke from A must not pull in between; tests/push.test.js is the one about pokes)
+  let A = await mk('a'), B = await mk('b', { federation: { timeoutMs: 2000, pullGapMs: 10 * MIN } });
   const call = async (h, method, p, o) => {
     o = o || {};
     const headers = Object.assign({}, o.headers || {}); if (o.auth) headers.authorization = o.auth;

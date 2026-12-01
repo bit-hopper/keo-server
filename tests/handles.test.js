@@ -97,9 +97,12 @@ const clone = (x) => JSON.parse(JSON.stringify(x));
     const bobRec = { attestation: bg.attestation, sig: bg.sig, claim: bclaim };
     const readBob = (o) => hd.verifyRecord(bobRec, Object.assign({ host: HOST, name: 'bob', hostKeyZ32: key.publicZ32, now: T0 + MIN }, o));
     ok('control: a reader with no log book cannot tell, and accepts it (a claim commits to the log it was made with)', (await readBob()).ok === true);
-    const { LogBook } = require('../lib/logbook.js'), book = new LogBook();
+    const { LogBook } = require('../lib/logbook.js'), book = new LogBook(null, 0, () => T0 - 10 * MIN);   // this reader heard of the removal 10 minutes BEFORE the claim was made
     await book.offer(bob.did, bob.log);
-    await refuses('refused: a reader whose log book holds the longer log', readBob({ pin: (d, l) => book.offer(d, l) }), 'removed');
+    await refuses('refused: a reader whose log book held the longer log before the claim was made', readBob({ pin: (d, l) => book.offer(d, l) }), 'removed');
+    // the removal is dated 30 minutes before the claim, but a reader that first heard of it AFTER the claim was made does not count it from its own date
+    const lateBook = new LogBook(null, 0, () => T0 + 5 * MIN); await lateBook.offer(bob.did, bob.log);
+    ok('a reader whose log book first saw the removal after the claim was made accepts the claim (a removal counts from when it was first seen, not from the date written in it)', (await readBob({ pin: (d, l) => lateBook.offer(d, l) })).ok === true);
   }
 
   // ---- release and ordering
