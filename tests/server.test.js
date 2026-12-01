@@ -190,6 +190,46 @@ const clone = (x) => JSON.parse(JSON.stringify(x));
     const rep = await cl.replay(entries, bundles, { host: H.host, hostKeyZ32: rec.key, pin: (d, l) => b2.offer(d, l) });
     ok('...and the chain they made replays clean', rep.ok === true && rep.entries === 28 && rep.disputed.length === 0, JSON.stringify(rep.error)); }
 
+  // ---- who is in, kept one row per member: add, add by an admin, a refused join, leaving, removing; and what a post leaves alone
+  { const carol = await person(), erin = await person(), frank = await person();
+    const post = async (name, who, cxId, type, body) => call('POST', '/c/' + name + '/events', { body: await ev(who, cxId, type, body) });
+    r = await post('club', alice, null, 'genesis', { name: 'club', host: H.host, policy: { join: 'invite' } }); const cc = r.json.cx;
+    ok('an invitation-only constellation starts', r.status === 200 && r.json.seq === 1, r.text.slice(0, 120));
+    const rows = () => H.store.db.prepare('SELECT did, role FROM members WHERE cx = ? ORDER BY did').all(cc).map((x) => x.did + '|' + x.role).join(',');   // ('|': a did has colons in it)
+    const want = (pairs) => pairs.map((p) => p[0].id.did + '|' + p[1]).sort().join(',');
+    ok('the genesis wrote its owner to the members table', rows() === want([[alice, 'owner']]), rows());
+    r = await post('club', alice, cc, 'member-add', { did: carol.id.did, role: 'admin' }); ok('the owner adds an admin', r.status === 200, r.text.slice(0, 120));
+    r = await post('club', carol, cc, 'member-add', { did: erin.id.did }); ok('the admin adds a member', r.status === 200, r.text.slice(0, 120));
+    r = await post('club', alice, cc, 'member-add', { did: erin.id.did }); ok('adding somebody who is already in is refused, and writes no second row', r.status === 422 && /already in/.test(r.json.error), r.text.slice(0, 120));
+    r = await post('club', frank, cc, 'member-join', {}); ok('joining an invitation-only one is refused', r.status === 422 && /invitation/.test(r.json.error), r.text.slice(0, 120));
+    r = await post('club', frank, cc, 'post', { kind: 'text', text: 'let me in' }); ok('...and the stranger cannot post', r.status === 422 && /Only a member/.test(r.json.error), r.text.slice(0, 120));
+    ok('the table holds the three, with their roles', rows() === want([[alice, 'owner'], [carol, 'admin'], [erin, 'member']]), rows());
+    r = await call('GET', '/c/club'); ok('the summary counts them from the count the row keeps', r.status === 200 && r.json.members === 3, r.text);
+    const stored = JSON.parse(H.store.db.prepare('SELECT state FROM cx WHERE name = ?').get('club').state);
+    ok('the constellation\'s stored row holds a count and no member list', stored.memberCount === 3 && !('members' in stored), Object.keys(stored).join(','));
+    const before = H.store.db.prepare('SELECT length(state) AS n FROM cx WHERE name = ?').get('club').n;
+    for (let i = 0; i < 5; i++) { r = await post('club', erin, cc, 'post', { kind: 'text', text: 'p' + i }); if (r.status !== 200) break; }
+    ok('a post by a member who was added by an admin is taken in (the table, not the row, says who is in)', r.status === 200 && rows() === want([[alice, 'owner'], [carol, 'admin'], [erin, 'member']]), r.text.slice(0, 120));
+    r = await post('club', erin, cc, 'member-remove', { did: erin.id.did }); ok('a member leaves', r.status === 200, r.text.slice(0, 120));
+    ok('...and her row is gone and the count is two', rows() === want([[alice, 'owner'], [carol, 'admin']]) && (await call('GET', '/c/club')).json.members === 2, rows());
+    r = await post('club', erin, cc, 'post', { kind: 'text', text: 'still here?' }); ok('...and she can no longer post', r.status === 422 && /Only a member/.test(r.json.error), r.text.slice(0, 120));
+    r = await post('club', carol, cc, 'member-remove', { did: alice.id.did }); ok('the owner cannot be removed (by an admin)', r.status === 422, r.text.slice(0, 120));
+    r = await post('club', alice, cc, 'member-remove', { did: carol.id.did }); ok('the owner removes the admin', r.status === 200 && rows() === want([[alice, 'owner']]), rows());
+    const after = H.store.db.prepare('SELECT length(state) AS n FROM cx WHERE name = ?').get('club').n;
+    ok('the stored row did not grow with the posts and the changes of members (' + before + ' bytes, then ' + after + '; only the digits of seq and the times move)', Math.abs(after - before) < 20, before + ' vs ' + after);
+    const { entries, bundles, rec } = await readAll(H, 'club'); const pb = new (require('../lib/logbook.js').LogBook)();
+    const rep = await cl.replay(entries, bundles, { host: H.host, hostKeyZ32: rec.key, pin: (d, l) => pb.offer(d, l) });
+    { // a row written before the members table existed holds its members in the state: it must go on working, judged from that list
+      const cur = JSON.parse(H.store.db.prepare('SELECT state FROM cx WHERE name = ?').get('club').state);
+      const legacy = Object.assign({}, cur, { members: { [alice.id.did]: { role: 'owner', seq: 1 } } }); delete legacy.memberCount;
+      H.store.db.prepare('UPDATE cx SET state = ? WHERE name = ?').run(JSON.stringify(legacy), 'club'); H.store.db.prepare('DELETE FROM members WHERE cx = ?').run(cc);
+      r = await post('club', alice, cc, 'post', { kind: 'text', text: 'from an old row' });
+      ok('a row that holds its members in the state (made before the members table) still takes in a post from the owner it lists', r.status === 200, r.text.slice(0, 120));
+      r = await post('club', erin, cc, 'post', { kind: 'text', text: 'not listed' }); ok('...and still refuses somebody it does not list', r.status === 422 && /Only a member/.test(r.json.error), r.text.slice(0, 120));
+      ok('...and the summary counts the list it holds', (await call('GET', '/c/club')).json.members === 1);
+      H.store.db.prepare('INSERT INTO members (cx, did, role, seq) VALUES (?, ?, ?, ?)').run(cc, alice.id.did, 'owner', 1); }   // (put back what the reader check below compares with)
+    ok('a reader replays that log (a full state) and arrives at the same members as the table', rep.ok === true && Object.keys(rep.state.members).sort().join(',') === rows().split(',').map((x) => x.split('|')[0]).sort().join(',') && rep.state.members[alice.id.did].role === 'owner', JSON.stringify(rep.error || Object.keys(rep.state.members))); }
+
   // ---- a device that was removed, and a restart
   const dana = await person(); const dev2 = await I.newDevice(clock - HOUR);
   const staleLog = clone(dana.id.log);

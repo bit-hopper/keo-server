@@ -254,22 +254,38 @@ const clone = (x) => JSON.parse(JSON.stringify(x));
     ok('in place: an entry refused for its link leaves the state as it was', x.ok === false && kd.canonicalJson(s2) === before, x.error);
     const y = await cl.verifyEntry(s2, entries[k], bundles, ictx);
     ok('...and the right entry still goes in afterwards', y.ok === true && y.applied === true && s2.seq === k + 1); }
-  { // a light state (what a home host keeps in its row): no ids and no posts, the database says whether an event is known
-    const known = new Set(), light = cl.emptyState(HOST, { light: true });
-    ok('a light state holds no event ids and no posts', !('seen' in light) && !('posts' in light));
-    const lctx = Object.assign({}, rctx, { inPlace: true, knows: (id) => known.has(id) });
-    let good = true;
-    for (const e of entries) { const x = await cl.verifyEntry(light, e, bundles, lctx); if (!x.ok || !x.applied) { good = false; break; } known.add(e.receipt.event); }
-    ok('a light state takes the whole log in, with the same members, head and counts as the full one', good && light.seq === state.seq && light.head === state.head && kd.canonicalJson(light.members) === kd.canonicalJson(state.members) && !('seen' in light) && !('posts' in light));
+  { // a light state (what a home host keeps in its row): no ids, no posts and no member list; the database says whether an event is known and who is in
+    const known = new Set(), table = new Map(), light = cl.emptyState(HOST, { light: true });
+    // what the host's members table does with an entry's `changes` (store.saveEntry)
+    const writeChanges = (cs) => { for (const c of cs || []) { if (c.remove) table.delete(c.did); else { if (table.has(c.did)) throw new Error('member written twice: ' + c.did); table.set(c.did, { role: c.role, seq: c.seq }); } } };
+    ok('a light state holds no event ids, no posts and no member list, only a count', !('seen' in light) && !('posts' in light) && !('members' in light) && light.memberCount === 0);
+    const lctx = Object.assign({}, rctx, { inPlace: true, knows: (id) => known.has(id), member: (did) => table.get(did) });
+    let good = true, applied = 0;
+    for (const e of entries) { const x = await cl.verifyEntry(light, e, bundles, lctx); if (!x.ok || !x.applied) { good = false; break; } writeChanges(x.changes); known.add(e.receipt.event); applied++; }
+    ok('a light state takes the whole log in, with the same head and counts as the full one', good && applied === entries.length && light.seq === state.seq && light.head === state.head && !('seen' in light) && !('posts' in light) && !('members' in light));
+    ok('...and the members table the changes were written to holds exactly the full state\'s members (same people, roles and places), with the count to match',
+      Object.keys(state.members).length === table.size && light.memberCount === table.size && Object.keys(state.members).every((d) => table.has(d) && kd.canonicalJson(table.get(d)) === kd.canonicalJson(state.members[d])), table.size + ' vs ' + Object.keys(state.members).length + ' count ' + light.memberCount);
     const old = entries.find((e) => e.msg.hello.type === 'post'); clock += SEC;
     const dup = await forge(light, old.msg);
     const x = await cl.verifyEntry(light, dup, bundles, lctx);
     ok('a light state refuses a replayed event through ctx.knows (already in the log)', x.ok === true && x.applied === false && /already in the log/.test(x.error), x.error);
-    const light2 = cl.emptyState(HOST, { light: true });
-    for (const e of entries.slice(0, entries.indexOf(old) + 1)) await cl.verifyEntry(light2, e, bundles, { host: HOST, hostKeyZ32: hostKey.publicZ32, pin: rctx.pin, inPlace: true });
+    // the same entries into a second light state that has no ctx.knows, with its own members table
+    const table2 = new Map(), light2 = cl.emptyState(HOST, { light: true }), bare = { host: HOST, hostKeyZ32: hostKey.publicZ32, pin: rctx.pin, inPlace: true, member: (did) => table2.get(did) };
+    for (const e of entries.slice(0, entries.indexOf(old) + 1)) { const y = await cl.verifyEntry(light2, e, bundles, bare); for (const c of y.changes || []) { if (c.remove) table2.delete(c.did); else table2.set(c.did, { role: c.role, seq: c.seq }); } }
     const dup2 = await forge(light2, old.msg);
-    const z = await cl.verifyEntry(light2, dup2, bundles, { host: HOST, hostKeyZ32: hostKey.publicZ32, pin: rctx.pin, inPlace: true });
-    ok('control: with no ctx.knows a light state cannot tell (so a host that forgets to give it would accept the replay)', z.ok === true && z.applied === true); }
+    const z = await cl.verifyEntry(light2, dup2, bundles, bare);
+    ok('control: with no ctx.knows a light state cannot tell (so a host that forgets to give it would accept the replay)', z.ok === true && z.applied === true);
+    // a light state given no ctx.member sees nobody as a member: it fails shut, so a host that forgets it cannot be made to take in anything but a first event
+    const light3 = cl.emptyState(HOST, { light: true }), noMember = { host: HOST, hostKeyZ32: hostKey.publicZ32, pin: rctx.pin, inPlace: true, knows: (id) => known.has(id) };
+    const upToPost = entries.slice(0, entries.indexOf(old) + 1), res3 = [];
+    for (const e of upToPost) res3.push(await cl.verifyEntry(light3, e, bundles, Object.assign({}, noMember, { knows: () => false })));
+    const lastRes = res3[res3.length - 1];
+    ok('a light state with no ctx.member takes in the genesis (it needs nobody to be in) but refuses a post, because nobody is a member (it fails shut)', res3[0].ok && res3[0].applied && lastRes.ok && lastRes.applied === false && /Only a member may post/.test(lastRes.error), JSON.stringify(lastRes.error));
+    // a removal reaches the table as a change, and the count follows
+    const lightR = cl.emptyState(HOST, { light: true }), tR = new Map(); let removed = null, sawRemove = false;
+    const rctxR = { host: HOST, hostKeyZ32: hostKey.publicZ32, pin: rctx.pin, inPlace: true, knows: () => false, member: (d) => tR.get(d) };
+    for (const e of entries) { const y = await cl.verifyEntry(lightR, e, bundles, rctxR); for (const c of y.changes || []) { if (c.remove) { tR.delete(c.did); sawRemove = true; removed = c.did; } else tR.set(c.did, { role: c.role, seq: c.seq }); } }
+    ok('a removal in the log reaches the members table as a change and lowers the count', sawRemove && removed && !tR.has(removed) && lightR.memberCount === tR.size && lightR.memberCount === Object.keys(state.members).length); }
   ok('the default way does not touch the state it is given: after all the checks above the full state is still the home host\'s', kd.canonicalJson(full.state) === kd.canonicalJson(state));
 
   done('clog');
