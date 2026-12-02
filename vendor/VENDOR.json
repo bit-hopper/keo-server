@@ -7,8 +7,8 @@
   },
   "keo-epoch.js": {
     "from": "keowebputer shell/keo-epoch.js",
-    "keowebputerCommit": "85d5054",
-    "sha256": "b49cfd0219bfc14ec2d21e8e45f747d1c4665624b1abb0d2780cc850fad0d6b0",
-    "note": "Copied byte for byte. Only epochError, bodyError and the constants are used here (the host never opens a key), so keo-mlkem.js is NOT vendored: it is loaded only by the functions that seal and open. Do not edit here: change it in keowebputer and copy again. tests/vendor.test.js checks the hash, and the copy in keowebputer too when KEO_REPO names it."
+    "keowebputerCommit": "4268b1c",
+    "sha256": "9ba3bb360fd72b53694b8bbebc3c5fbc27734753d91d6d2f16ed2697f5c74241",
+    "note": "Copied byte for byte. Only epochError, copiesError, copyFor, membersHash, bodyError and the constants are used here (the host never opens a key), so keo-mlkem.js is NOT vendored: it is loaded only by the functions that seal and open. Do not edit here: change it in keowebputer and copy again. tests/vendor.test.js checks the hash, and the copy in keowebputer too when KEO_REPO names it."
   }
 }
