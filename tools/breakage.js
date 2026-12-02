@@ -147,9 +147,46 @@ const M = [
   ['mirror.js', "if (!state.cx) return fail", "if (false) return fail", 'federation: copy of nothing saved'],
   ['server.js', "if (o.host === host) return err", "if (false) return err", 'federation: host follows itself'],
   ['server.js', "if (!a.ok) return err(res, 401, a.error);\n        let o;", "let o;", 'federation: follow without sign-in'],
+  // sealed constellations (2026-12-02)
+  ["clog.js","if (b.policy.history && !b.policy.sealed) return fail(","if (false) return fail(","sealed: history allowed without sealing"],
+  ["clog.js","if (b.policy[k] !== undefined && typeof b.policy[k] !== 'boolean') return fail(","if (false) return fail(","sealed: policy flags not checked"],
+  ["clog.js","if (!state.policy.sealed) return fail('This constellation is not private, so it has no key.');","","sealed: a plain constellation takes key changes"],
+  ["clog.js","if (!me || (me.role !== 'owner' && me.role !== 'admin')) return fail('Only an owner or an admin may change the key.');","","sealed: anybody may change the key"],
+  ["clog.js","why = ke.epochError(b, { space: state.cx, epoch: last.n + 1, prev: last.id, maxSeals: MAX_SEALED_MEMBERS });","why = null;","sealed: key change shape not checked"],
+  ["clog.js","{ space: state.cx, epoch: last.n + 1, prev: last.id, maxSeals","{ space: state.cx, prev: last.id, maxSeals","sealed: key change number not held to the next"],
+  ["clog.js","{ space: state.cx, epoch: last.n + 1, prev: last.id, maxSeals","{ space: state.cx, epoch: last.n + 1, maxSeals","sealed: key change not held to follow the last"],
+  ["clog.js","{ space: state.cx, epoch: last.n + 1, prev: last.id, maxSeals","{ epoch: last.n + 1, prev: last.id, maxSeals","sealed: key change not held to this constellation"],
+  ["clog.js","if (b.history !== !!state.policy.history) return fail(","if (false) return fail(","sealed: key change may change whether the past is shared"],
+  ["clog.js","if (state.epochFresh) return fail('Somebody has left","if (false) return fail('Somebody has left","sealed: an add is allowed after somebody left"],
+  ["clog.js","if (to.length !== state.epochPending.length || !to.every((d) => state.epochPending.indexOf(d) >= 0)) return fail(","if (false) return fail(","sealed: an add may go to anybody"],
+  ["clog.js","to.length !== state.epochPending.length ||","","sealed: an add may leave somebody out"],
+  ["clog.js","!to.every((d) => state.epochPending.indexOf(d) >= 0)","false","sealed: an add may go to somebody not waiting"],
+  ["clog.js","} else if (to.length !== memberTotal(state) || !to.every((d) => memberOf(state, ctx, d))) return fail(","} else if (false) return fail(","sealed: a fresh key may go to anybody"],
+  ["clog.js","to.length !== memberTotal(state) ||","","sealed: a fresh key may leave somebody out"],
+  ["clog.js","|| !to.every((d) => memberOf(state, ctx, d))) return fail('That key change must give the key to everybody",") return fail('That key change must give the key to everybody","sealed: a fresh key may go to somebody who is not in"],
+  ["clog.js","effect = (s) => { s.epoch = { n: b.epoch, id }; s.epochPending = []; s.epochFresh = false; };","effect = (s) => { s.epochPending = []; s.epochFresh = false; };","sealed: the new key is not recorded"],
+  ["clog.js","effect = (s) => { s.epoch = { n: b.epoch, id }; s.epochPending = []; s.epochFresh = false; };","effect = (s) => { s.epoch = { n: b.epoch, id }; s.epochFresh = false; };","sealed: a new key does not clear who is waiting"],
+  ["clog.js","effect = (s) => { s.epoch = { n: b.epoch, id }; s.epochPending = []; s.epochFresh = false; };","effect = (s) => { s.epoch = { n: b.epoch, id }; s.epochPending = []; };","sealed: a new key does not clear the owed fresh key"],
+  ["clog.js","effect = (s) => { s.epoch = { n: b.epoch, id }; s.epochPending = []; s.epochFresh = false; };","effect = (s) => { s.epoch = { n: b.epoch, id: null }; s.epochPending = []; s.epochFresh = false; };","sealed: the key change's id is not recorded"],
+  ["clog.js","setMember(s, ch, b.did, { role, seq }); if (s.policy.sealed) s.epochPending.push(b.did); };","setMember(s, ch, b.did, { role, seq }); };","sealed: somebody added by name is not waiting for the key"],
+  ["clog.js","setMember(s, ch, who, { role: 'member', seq }); if (s.policy.sealed) s.epochPending.push(who); };","setMember(s, ch, who, { role: 'member', seq }); };","sealed: somebody who joins is not waiting for the key"],
+  ["clog.js","s.epochPending = s.epochPending.filter((d) => d !== b.did); s.epochFresh = true;","s.epochFresh = true;","sealed: somebody removed stays on the waiting list"],
+  ["clog.js","s.epochPending = s.epochPending.filter((d) => d !== b.did); s.epochFresh = true;","s.epochPending = s.epochPending.filter((d) => d !== b.did);","sealed: a removal does not owe a fresh key"],
+  ["clog.js","if (memberOf(state, ctx, b.did)) return fail('That person is already in.');\n      if (state.policy.sealed && memberTotal(state) >= MAX_SEALED_MEMBERS)","if (memberOf(state, ctx, b.did)) return fail('That person is already in.');\n      if (false)","sealed: no limit on people added by name"],
+  ["clog.js","if (me) return fail('You are already in.');\n      if (state.policy.sealed && memberTotal(state) >= MAX_SEALED_MEMBERS)","if (me) return fail('You are already in.');\n      if (false)","sealed: no limit on people who join"],
+  ["clog.js","const MAX_SEALED_MEMBERS = ke.MAX_SEALS,","const MAX_SEALED_MEMBERS = 1000,","sealed: the limit on people is raised past what a key change holds"],
+  ["clog.js","MAX_SEALED_BYTES = MAX_TEXT * 4;","MAX_SEALED_BYTES = MAX_TEXT * 40;","sealed: a sealed post may be ten times larger than a post"],
+  ["clog.js","if (state.policy.sealed) {\n        if (!exactKeys(b, ['kind', 'sealed'])","if (false) {\n        if (!exactKeys(b, ['kind', 'sealed'])","sealed: posts in a private constellation are plain text"],
+  ["clog.js","|| ke.bodyError(b.sealed, MAX_SEALED_BYTES)) return fail('That is not a post.');",") return fail('That is not a post.');","sealed: a sealed post's shape is not checked"],
+  ["clog.js","if (state.epoch.n === 0) return fail('This constellation has no key yet.');","","sealed: a post before any key"],
+  ["clog.js","if (state.epochFresh || state.epochPending.length) return fail(","if (false) return fail(","sealed: a post while a key is owed"],
+  ["clog.js","if (state.epochFresh || state.epochPending.length) return fail(","if (state.epochFresh) return fail(","sealed: a post while somebody waits for the key"],
+  ["clog.js","if (state.epochFresh || state.epochPending.length) return fail(","if (state.epochPending.length) return fail(","sealed: a post after a removal, before the fresh key"],
+  ["clog.js","if (b.sealed.epoch !== state.epoch.n) return fail('That post is sealed under another key.');","","sealed: a post under an old key"],
+  ["clog.js","'post', 'epoch'];","'post'];","sealed: epoch is not a kind of event"],
 ];
 const copyRepo = () => { fs.rmSync(work, { recursive: true, force: true }); fs.mkdirSync(work, { recursive: true }); for (const d of ['lib', 'tests', 'vendor', 'bin']) fs.cpSync(path.join(src, d), path.join(work, d), { recursive: true }); };
-const runSuite = () => spawnSync(process.execPath, ['--no-warnings', path.join(work, 'tests', 'run-all.js')], { env: Object.assign({}, process.env, { KEO_REPO: ext, KEO_SKIP: 'scale' }), encoding: 'utf8', timeout: 240000 });
+const runSuite = () => spawnSync(process.execPath, ['--no-warnings', path.join(work, 'tests', 'run-all.js')], { env: Object.assign({}, process.env, { KEO_REPO: ext, KEO_SKIP: process.env.BREAKAGE_SKIP || 'scale' }), encoding: 'utf8', timeout: 240000 });
 copyRepo(); const base = runSuite();
 if (base.status !== 0) { console.log('BASELINE FAILS: the unmutated copy does not pass, so no result below would mean anything.\n' + (base.stdout || '').slice(-1500) + (base.stderr || '').slice(-500)); process.exit(2); }
 console.log('baseline (unmutated copy) passes: ' + /(\d+) checks in/.exec(base.stdout)[0]);
