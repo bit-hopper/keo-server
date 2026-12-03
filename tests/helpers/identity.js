@@ -39,6 +39,8 @@ async function makeIdentity(opts) {
     authority: { threshold: 1, keys: [{ id: keyId, jwk: auth.jwk, rpId: 'testid', kind: 'platform', addedAt: iso(time) }] },
     devices: [devEntry], next: null, recovery: { guardians: [], threshold: 2, delayDays: 3 }, discovery: { key: disc.publicZ32, version: 1 },
     services: [], claims: { handles: [] }, revoked: [] } };
+  // A first mail key in the inception, as a new identity carries it: the right SHAPE (what the host checks), not a usable key.
+  if (opts.mailKey) inception.state.encryption = { alg: 'x-wing', version: 1, key: kd.b64u(rnd(1216)) };
   const H = await kd.eventHash(inception);
   const sigs = { discovery: kd.b64u(new Uint8Array(await subtle.sign({ name: 'Ed25519' }, disc.privateKey, H))), authority: [Object.assign({ keyId }, await makeAssertion(auth.pair.privateKey, H))] };
   return { did: kd.didFor(disc.publicZ32, kd.b64u(H)), keyId, auth, dev, devEntry, log: { inception, sigs, events: [] } };

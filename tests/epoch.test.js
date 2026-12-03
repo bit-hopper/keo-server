@@ -47,10 +47,11 @@ const sealedBody = (epoch, n) => ({ v: 1, suite: ke.BODY_SUITE, epoch, salt: kd.
   const hostKey = await hk.generateHostKey();
   const people = {};
   for (const n of ['alice', 'bob', 'carol', 'dave', 'erin']) {
-    const id = await I.makeIdentity({ time: T0 - 2 * HOUR });
+    const id = await I.makeIdentity({ time: T0 - 2 * HOUR, mailKey: true });   // a new identity carries its first mail key: joining a private constellation asks for one
     people[n] = { id, cert: await I.signInCert(id, { aud: AUD, now: T0 - 5 * MIN }) };
   }
   const { alice, bob, carol, dave, erin } = people;
+  const keyless = { id: await I.makeIdentity({ time: T0 - 2 * HOUR }) }; keyless.cert = await I.signInCert(keyless.id, { aud: AUD, now: T0 - 5 * MIN });   // no mail key
   const did = (p) => p.id.did;
 
   // one constellation, its own state and clock, on the home host's side
@@ -131,6 +132,8 @@ const sealedBody = (epoch, n) => ({ v: 1, suite: ke.BODY_SUITE, epoch, salt: kd.
   ok('a sealed post of the largest size is taken in', (await W.send(alice, 'post', { kind: 'sealed', sealed: sealedBody(1, cl.MAX_TEXT * 4 + 16) })).ok === true);
 
   // ================================================================ somebody joins: a key must be made before anybody posts again
+  await refuses('somebody with no mail key joining a private constellation (the key would never reach them, and every key change owed to them would stall)', W.send(keyless, 'member-join', {}), 'mail key');
+  ok('...and is left out: not in, and not waiting for a key', !W.state.members[did(keyless)] && W.state.epochPending.length === 0);
   r = await W.send(bob, 'member-join', {});
   ok('somebody joins, and is noted as waiting for the key', r.ok && W.state.epochPending.join() === did(bob) && W.state.epochFresh === false);
   await refuses('a sealed post while somebody waits for the key', W.send(alice, 'post', { kind: 'sealed', sealed: sealedBody(1) }), 'not been renewed');
@@ -269,7 +272,7 @@ const sealedBody = (epoch, n) => ({ v: 1, suite: ke.BODY_SUITE, epoch, salt: kd.
     const A = Hs.origin;
     const post = async (p, body) => { const x = await fetch(Hs.url + p, { method: 'POST', body: JSON.stringify(body) }); const t = await x.text(); let j = null; try { j = JSON.parse(t); } catch (e) { /* not JSON */ } return { status: x.status, json: j, text: t }; };
     const get = async (p) => { const x = await fetch(Hs.url + p); const t = await x.text(); let j = null; try { j = JSON.parse(t); } catch (e) { /* not JSON */ } return { status: x.status, json: j, bytes: Buffer.byteLength(t) }; };
-    const person = async () => { const id = await I.makeIdentity({ time: clock - 2 * HOUR }); return { id, cert: await I.signInCert(id, { aud: A, now: clock - MIN }) }; };
+    const person = async (withKey) => { const id = await I.makeIdentity({ time: clock - 2 * HOUR, mailKey: withKey !== false }); return { id, cert: await I.signInCert(id, { aud: A, now: clock - MIN }) }; };
     const ev = (who, cxId, type, body) => I.statement(who.id, who.cert, { purpose: cl.EVENT_PURPOSE, aud: A, cx: cxId, type, body }, { time: clock });
     const owner = await person();
     r = await post('/c/crowd/events', await ev(owner, null, 'genesis', { name: 'crowd', host: Hs.host, policy: { join: 'open', sealed: true } }));
@@ -346,7 +349,7 @@ const sealedBody = (epoch, n) => ({ v: 1, suite: ke.BODY_SUITE, epoch, salt: kd.
     // the worst case for the size of a request: an author who has published all four versions of their mail key, so that the proof beside the statement is
     // big, and who owns a constellation of 300 people. The key change for all of them goes through the real route.
     {
-      const heavy = await person();
+      const heavy = await person(false);   // its four mail key versions come by events of its log, so none in the inception
       for (let v = 1; v <= kd.ENCRYPTION_VERSIONS_MAX; v++) {
         const evs = heavy.id.log.events, prev = evs.length ? evs[evs.length - 1].event : heavy.id.log.inception;
         const e = await kd.setEncryptionKeyEvent(prev, { alg: 'x-wing', version: v, key: kd.b64u(rnd(1216)) }, new Date(clock - HOUR + v * 1000).toISOString()), H = await kd.eventHash(e);

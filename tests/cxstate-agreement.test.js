@@ -37,7 +37,8 @@ const view = (s) => kd.canonicalJson(JSON.parse(JSON.stringify({ cx: s.cx, name:
   const book = new LogBook(), pin = (d, l) => book.offer(d, l);
   const rctx = { host: HOST, hostKeyZ32: hostKey.publicZ32, pin };
   const pool = [];
-  for (let i = 0; i < 8; i++) { const id = await I.makeIdentity({ time: T0 - 2 * HOUR }); pool.push({ id, did: id.did, cert: await I.signInCert(id, { aud: AUD, now: T0 - 5 * MIN }) }); }
+  // The first eight have a mail key in their inception, the last two none: a join into a private constellation is refused for the missing key, by both.
+  for (let i = 0; i < 10; i++) { const id = await I.makeIdentity({ time: T0 - 2 * HOUR, mailKey: i < 8 }); pool.push({ id, did: id.did, cert: await I.signInCert(id, { aud: AUD, now: T0 - 5 * MIN }) }); }
 
   // one constellation judged by both. `go(who, type, body, o)` makes the statement, the receipt, asks the host's reader and the reducer, compares.
   const sim = () => {
@@ -52,7 +53,7 @@ const view = (s) => kd.canonicalJson(JSON.parse(JSON.stringify({ cx: s.cx, name:
       const x = await cl.verifyEntry(S.hs, entry, { [s.msg.hello.bundle]: s.bundle }, rctx);
       // a reducer that throws is a difference to be named, not a crash of the whole run
       let y;
-      try { y = await cs.apply(S.ss, { id, type: s.msg.hello.type, cx: s.msg.hello.cx, who: who.did, body: s.msg.hello.body }); } catch (e) { y = { ok: false, error: 'it threw: ' + (e && e.message) }; }
+      try { y = await cs.apply(S.ss, { id, type: s.msg.hello.type, cx: s.msg.hello.cx, who: who.did, keyed: !!who.id.log.inception.state.encryption, body: s.msg.hello.body }); } catch (e) { y = { ok: false, error: 'it threw: ' + (e && e.message) }; }
       S.msgs.push({ who, s });
       const note = (m) => { if (S.bad.length < 3) S.bad.push('event ' + S.n + ' (' + type + '): ' + m); };
       if (!x.ok) { note('the host\'s reader refused the entry itself: ' + x.error); return { x, y }; }
@@ -208,13 +209,31 @@ const view = (s) => kd.canonicalJson(JSON.parse(JSON.stringify({ cx: s.cx, name:
     }
     const full = Object.keys(S.hs.members).length;
     // the next join is by somebody who is NOT in (a join by one who is in would be refused for that, not for the cap)
-    const outsider = { id: await I.makeIdentity({ time: T0 - 2 * HOUR }) }; outsider.did = outsider.id.did; outsider.cert = await I.signInCert(outsider.id, { aud: AUD, now: T0 - 5 * MIN });
+    const outsider = { id: await I.makeIdentity({ time: T0 - 2 * HOUR, mailKey: true }) }; outsider.did = outsider.id.did; outsider.cert = await I.signInCert(outsider.id, { aud: AUD, now: T0 - 5 * MIN });
     const CAP = 'This private constellation already holds as many people as it may.';
     const r1 = await S.go(pool[0], 'member-add', { did: fakeDid(5000) }), r2 = await S.go(outsider, 'member-join', {});
     ok('the cap (' + how + '): ' + full + ' people are in, the next add is refused by both in the cap\'s words' + (how === 'join' ? ', and so is the next join (an open constellation)' : '') + ', and nothing differs',
       full === cs.MAX_SEALED_MEMBERS && r1.x.applied === false && r1.x.error === CAP && S.bad.length === 0 && r2.x.applied === false && (how !== 'join' || r2.x.error === CAP), JSON.stringify([full, r1.x.error, r2.x.error, S.bad]));
     const p = cs.plan(S.ss);
     ok('the cap (' + how + '): the first key is planned for all ' + full + ' and the host takes it', p.reason === 'create' && p.sealedTo.length === full && (await S.probe(pool[0], 'epoch', await epochBody(S, p.reason, p.sealedTo, { epoch: 1, prev: null }))));
+  }
+  // The join rule on its own: a private open constellation takes a person with a mail key and refuses one without, in the same words at both; a constellation
+  // that is not private takes both. A person whose log shows no key at the join and who is refused is not stuck with a place in the table.
+  {
+    const KEY = 'To join a private constellation your identity must have a mail key published; the key is how the group key reaches you.';
+    const S = sim(); await S.go(pool[0], 'genesis', { name: 'keyed-join', host: HOST, policy: { join: 'open', sealed: true } });
+    const no = await S.go(pool[8], 'member-join', {}), yes = await S.go(pool[1], 'member-join', {});
+    ok('a private open constellation: a join with no mail key is refused by both in the same words and leaves nobody pending; one with a key is taken', no.x.applied === false && no.x.error === KEY && yes.x.applied === true
+      && !S.hs.members[pool[8].did] && !S.ss.members[pool[8].did] && S.hs.epochPending.length === 1 && S.ss.epochPending.length === 1 && S.bad.length === 0, JSON.stringify([no.x, yes.x, S.bad]));
+    const P = sim(); await P.go(pool[0], 'genesis', { name: 'plain-join', host: HOST, policy: { join: 'open' } });
+    const p9 = await P.go(pool[9], 'member-join', {});
+    ok('a constellation that is not private takes a join with no mail key, at both', p9.x.applied === true && P.bad.length === 0, JSON.stringify([p9.x, P.bad]));
+    // a reducer that is not told (no keyed at all) fails shut
+    ok('the reducer given no word on a mail key refuses a join into a private constellation', (await (async () => {
+      const g = await cs.apply(cs.emptyState(HOST), { id: 'g', type: 'genesis', cx: null, who: pool[0].did, body: { name: 'nokey-test', host: HOST, policy: { join: 'open', sealed: true } } });
+      const r = await cs.apply(g.state, { id: 'j', type: 'member-join', cx: 'g', who: pool[1].did, body: {} });
+      return r.ok && r.applied === false && r.error === KEY;
+    })()), 'not refused');
   }
   done('cxstate-agreement');
 })().catch((e) => { console.error('CRASH', e); process.exit(2); });
