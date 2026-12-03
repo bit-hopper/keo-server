@@ -111,7 +111,16 @@ const clone = (x) => JSON.parse(JSON.stringify(x));
   v = await hd.verifyRecord(r.json.record, { host: H.host, name: 'alice', hostKeyZ32: H.hostKey.publicZ32, now: clock });
   ok('a reader sees "released"', v.ok === true && v.status === 'released', JSON.stringify(v));
   r = await call('POST', '/handles', { body: await claim(bob, 'alice') });
-  ok('bob can now have it (seq 5)', r.status === 200 && r.json.record.attestation.seq === 5 && r.json.record.attestation.did === bob.id.did, r.text.slice(0, 120));
+  ok('bob cannot have it: a name somebody left is never given to another identity, and he is told so', r.status === 409 && /not given out again/.test(r.json.error), r.text.slice(0, 160));
+  r = await call('GET', '/.well-known/keo/id/alice');
+  v = await hd.verifyRecord(r.json.record, { host: H.host, name: 'alice', hostKeyZ32: H.hostKey.publicZ32, now: clock });
+  ok('...and the name still reads as released, to alice, at the same place in the sequence (seq 4): gone, not free', v.ok === true && v.status === 'released' && v.seq === 4 && v.did === alice.id.did, JSON.stringify(v));
+  r = await call('POST', '/handles', { body: await claim(alice, 'alice') });
+  ok('alice can take her own name back when she returns (seq 5)', r.status === 200 && r.json.record.attestation.seq === 5 && r.json.record.attestation.status === 'active' && r.json.record.attestation.did === alice.id.did, r.text.slice(0, 120));
+  r = await call('POST', '/handles', { body: await claim(bob, 'alice') });
+  ok('...and bob is refused again, now because it is taken', r.status === 409 && /taken/.test(r.json.error), r.text.slice(0, 120));
+  r = await call('POST', '/handles/release', { body: await say(alice, { purpose: hd.RELEASE_PURPOSE, name: 'alice' }) });
+  ok('alice leaves again (seq 6)', r.status === 200 && r.json.record.attestation.status === 'released' && r.json.record.attestation.seq === 6, r.text.slice(0, 120));
   r = await call('POST', '/handles', { body: await claim(alice, 'aliceb') });
   ok('alice, with her name released, may take another', r.status === 200, r.text.slice(0, 120));
 
@@ -133,7 +142,7 @@ const clone = (x) => JSON.parse(JSON.stringify(x));
 
   // ---- a person's own address
   const web = (hostHeader, p) => new Promise((res, rej) => { const q = http.request({ host: '127.0.0.1', port: H.port, path: p || '/', headers: { host: hostHeader } }, (x) => { let t = ''; x.on('data', (c) => (t += c)); x.on('end', () => res({ status: x.statusCode, text: t, headers: x.headers })); }); q.on('error', rej); q.end(); });
-  r = await web('alice.' + H.host); ok('a name given back and granted to somebody else shows THEIR page, not that of the first holder', r.status === 200 && r.text.indexOf(bob.id.did) >= 0 && r.text.indexOf(alice.id.did) < 0, r.text.slice(0, 120));
+  r = await web('alice.' + H.host); ok('a name somebody left has no page, and shows nobody else (not the one who tried to take it, not the first holder)', r.status === 404 && r.text.indexOf(bob.id.did) < 0 && r.text.indexOf(alice.id.did) < 0, r.text.slice(0, 120));
   r = await web('aliceb.' + H.host);
   ok('name.host serves the person\'s page, with a policy that allows nothing else', r.status === 200 && r.text.indexOf('aliceb') >= 0 && r.text.indexOf(alice.id.did) >= 0 && /default-src 'none'/.test(r.headers['content-security-policy']), r.text.slice(0, 120));
   r = await web('nobody.' + H.host); ok('an unknown name has no page', r.status === 404);

@@ -109,8 +109,9 @@ function rng(seed) { let s = seed >>> 0; return () => { s = (s + 0x6D2B79F5) >>>
     r = await call('POST', '/handles', { body: await say(a, AUD, { purpose: hd.CLAIM_PURPOSE, name: 'racer' }) });
     const [rel, cla] = await Promise.all([call('POST', '/handles/release', { body: await say(a, AUD, { purpose: hd.RELEASE_PURPOSE, name: 'racer' }) }), call('POST', '/handles', { body: await say(b, AUD, { purpose: hd.CLAIM_PURPOSE, name: 'racer' }) })]);
     const rec = (await call('GET', '/.well-known/keo/id/racer')).json.record.attestation;
-    const consistent = rel.status === 200 && ((cla.status === 200 && rec.did === b.id.did && rec.status === 'active') || (cla.status === 409 && rec.did === a.id.did && rec.status === 'released'));
-    ok('a name released and claimed at the same moment ends in one of the two orders, never half of each', consistent, JSON.stringify({ rel: rel.status, cla: cla.status, rec: [rec.did === a.id.did ? 'a' : 'b', rec.status, rec.seq] })); }
+    // Whichever order they run in, the other person never gets the name: claimed first, it is taken; claimed after the release, it was used before.
+    const consistent = rel.status === 200 && cla.status === 409 && rec.did === a.id.did && rec.status === 'released';
+    ok('a name released and claimed by somebody else at the same moment: the release goes through, the other claim is refused in either order, and the name ends released and still the first holder\'s', consistent, JSON.stringify({ rel: rel.status, cla: cla.status, rec: [rec.did === a.id.did ? 'a' : 'b', rec.status, rec.seq] })); }
   { const a = await person([AUD]), b = await person([AUD]);
     const ra = await say(a, AUD, { purpose: cl.EVENT_PURPOSE, cx: null, type: 'genesis', body: { name: 'both', host: H.host, policy: { join: 'open' } } });
     const rb = await say(b, AUD, { purpose: cl.EVENT_PURPOSE, cx: null, type: 'genesis', body: { name: 'both', host: H.host, policy: { join: 'open' } } });
