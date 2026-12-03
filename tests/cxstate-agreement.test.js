@@ -1,0 +1,220 @@
+'use strict';
+// Does the extension's membership reducer (keowebputer shell/keo-cxstate.js) do with every event what this host's own reader does (lib/clog.js verifyEntry)?
+// The two are separate code, so a rule changed in one and not the other would otherwise show up only as a key change a person's device made and the host refused.
+// Each event is signed as a real author, given a host receipt and judged by the host's reader on the full state; the SAME event ({ id, type, cx, who, body }, which
+// is what the reducer is given) goes to the reducer. After every event the two are compared: applied or not, the sentence if not, and the whole state that matters
+// (who is in with their numbers, the key number and id, who waits for a key, whether somebody left, the refused events, the ids seen). A long seeded random run
+// covers the odd cases; a few fixed cases cover the cap and the names. At checkpoints the reducer's plan of the next key change is put to the HOST: the change it
+// names must be accepted, it must say a change is due exactly when the host's state says so, and it says posting is allowed exactly when the host takes a post.
+// Needs the extension repository: KEO_REPO=<path to keowebputer>. A statement that the host disputes for a reason the reducer cannot see (a bad signature, an
+// expired certificate) is NOT in this run: every statement here is valid, so every difference is a difference in the rules about who is in.
+const path = require('path');
+const { ok, done } = require('./helpers/check.js');
+if (!process.env.KEO_REPO) { console.log('skip cxstate agreement (KEO_REPO not set)'); done('cxstate-agreement'); return; }
+const cs = require(path.join(process.env.KEO_REPO, 'shell', 'keo-cxstate.js'));
+const kd = require('../vendor/keo-did.js');
+const ke = require('../vendor/keo-epoch.js');
+const cl = require('../lib/clog.js');
+const hk = require('../lib/hostkey.js');
+const st = require('../lib/statement.js');
+const names = require('../lib/names.js');
+const { LogBook } = require('../lib/logbook.js');
+const I = require('./helpers/identity.js');
+
+const HOST = 'tinylil.world', AUD = names.originOf(HOST);
+const T0 = Date.UTC(2026, 11, 2, 12, 0, 0), SEC = 1000, MIN = 60 * SEC, HOUR = 60 * MIN;
+const Z = 'ybndrfg8ejkmcpqxot1uwisza345h769';
+const fakeDid = (i) => 'did:keo:' + Array.from({ length: 52 }, (_, k) => Z[(i * 7 + k * 3) % 32]).join('') + ':' + String(i).padStart(43, 'A');
+const rnd = (n) => crypto.getRandomValues(new Uint8Array(n));
+const mulberry = (a) => () => { a = (a + 0x6D2B79F5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+
+// what is compared of a state: the parts the host's reader and the reducer both keep (the host's also holds a chain head, the time of the last receipt and the
+// posts, which have nothing to do with who is in)
+const view = (s) => kd.canonicalJson(JSON.parse(JSON.stringify({ cx: s.cx, name: s.name, policy: s.policy, seq: s.seq, members: s.members, seen: s.seen, disputed: s.disputed, epoch: s.epoch, epochPending: s.epochPending, epochFresh: s.epochFresh })));
+
+(async () => {
+  const hostKey = await hk.generateHostKey();
+  const book = new LogBook(), pin = (d, l) => book.offer(d, l);
+  const rctx = { host: HOST, hostKeyZ32: hostKey.publicZ32, pin };
+  const pool = [];
+  for (let i = 0; i < 8; i++) { const id = await I.makeIdentity({ time: T0 - 2 * HOUR }); pool.push({ id, did: id.did, cert: await I.signInCert(id, { aud: AUD, now: T0 - 5 * MIN }) }); }
+
+  // one constellation judged by both. `go(who, type, body, o)` makes the statement, the receipt, asks the host's reader and the reducer, compares.
+  const sim = () => {
+    const S = { hs: cl.emptyState(HOST), ss: cs.emptyState(HOST), clock: T0, n: 0, bad: [], msgs: [] };
+    S.go = async (who, type, body, o) => {
+      o = o || {}; S.clock += SEC; S.n++;
+      const cxv = o.cx !== undefined ? o.cx : (type === 'genesis' ? null : S.hs.cx);
+      const s = o.again || await I.statement(who.id, who.cert, { purpose: cl.EVENT_PURPOSE, aud: AUD, cx: cxv, type, body }, { time: S.clock });
+      const id = await st.helloHash(s.msg.hello);
+      const rc = { v: 1, type: 'receipt', host: HOST, cx: S.hs.seq === 0 ? id : S.hs.cx, seq: S.hs.seq + 1, prev: S.hs.head, event: id, receivedAt: new Date(S.clock).toISOString() };
+      const entry = { receipt: rc, rsig: await hk.signHost(hostKey.privateKey, cl.RECEIPT_PURPOSE, rc), msg: s.msg };
+      const x = await cl.verifyEntry(S.hs, entry, { [s.msg.hello.bundle]: s.bundle }, rctx);
+      // a reducer that throws is a difference to be named, not a crash of the whole run
+      let y;
+      try { y = await cs.apply(S.ss, { id, type: s.msg.hello.type, cx: s.msg.hello.cx, who: who.did, body: s.msg.hello.body }); } catch (e) { y = { ok: false, error: 'it threw: ' + (e && e.message) }; }
+      S.msgs.push({ who, s });
+      const note = (m) => { if (S.bad.length < 3) S.bad.push('event ' + S.n + ' (' + type + '): ' + m); };
+      if (!x.ok) { note('the host\'s reader refused the entry itself: ' + x.error); return { x, y }; }
+      S.hs = x.state;
+      if (!y.ok) { note('the reducer would not take it: ' + y.error); return { x, y }; }
+      S.ss = y.state;
+      if (y.applied !== x.applied) note('host applied=' + x.applied + ' (' + x.error + '), reducer applied=' + y.applied + ' (' + y.error + ')');
+      else if (!x.applied && y.error !== x.error) note('different words: host "' + x.error + '", reducer "' + y.error + '"');
+      if (view(S.hs) !== view(S.ss)) note('the states differ: host ' + view(S.hs).slice(0, 400) + ' reducer ' + view(S.ss).slice(0, 400));
+      return { x, y, id };
+    };
+    // the host's verdict on a statement that is NOT taken in: judged on a copy, so nothing changes
+    S.probe = async (who, type, body) => {
+      const s = await I.statement(who.id, who.cert, { purpose: cl.EVENT_PURPOSE, aud: AUD, cx: S.hs.cx, type, body }, { time: S.clock + 1 });
+      const id = await st.helloHash(s.msg.hello);
+      const rc = { v: 1, type: 'receipt', host: HOST, cx: S.hs.cx, seq: S.hs.seq + 1, prev: S.hs.head, event: id, receivedAt: new Date(S.clock + 1).toISOString() };
+      const x = await cl.verifyEntry(S.hs, { receipt: rc, rsig: await hk.signHost(hostKey.privateKey, cl.RECEIPT_PURPOSE, rc), msg: s.msg }, { [s.msg.hello.bundle]: s.bundle }, rctx);
+      return x.ok && x.applied === true;
+    };
+    return S;
+  };
+  const epochBody = async (S, reason, dids, o) => {
+    o = o || {};
+    // a constellation that is not private (or whose first event was refused) has no key state: the body is then simply the one a first key change would be
+    const ep0 = S.hs.epoch || { n: 0, id: null }, pol = S.hs.policy || {};
+    const n = o.epoch !== undefined ? o.epoch : ep0.n + 1, history = o.history !== undefined ? o.history : !!pol.history;
+    const b = { v: 1, suite: ke.SEAL_SUITE, space: S.hs.cx || kd.b64u(rnd(32)), epoch: n, prev: o.prev !== undefined ? o.prev : (n === 1 ? null : (ep0.id || kd.b64u(rnd(32)))), reason, history, members: { count: dids.length, hash: dids.length ? await ke.membersHash(dids.slice().sort()) : kd.b64u(rnd(32)) }, root: kd.b64u(rnd(32)) };
+    if (history && n > 1) b.chain = kd.b64u(rnd(48));
+    return b;
+  };
+  const sealedPost = (n) => ({ kind: 'sealed', sealed: { v: 1, suite: ke.BODY_SUITE, epoch: n, salt: kd.b64u(rnd(16)), ct: kd.b64u(rnd(40)) } });
+
+  // ---- the plan, put to the host
+  async function checkPlan(S, tag) {
+    const problems = [];
+    const hs = S.hs;
+    if (hs.cx === null) return problems;
+    const p = cs.plan(S.ss), sealed = !!hs.policy.sealed;
+    if (!sealed) { if (p.sealed !== false) problems.push('plan says private for a constellation that is not'); return problems; }
+    const due = hs.epoch.n === 0 || hs.epochFresh || hs.epochPending.length > 0;
+    if (p.sealed !== true || p.due !== due) problems.push('plan due=' + p.due + ' but the host\'s state says ' + due);
+    const owner = S.msgs[0] && S.msgs[0].who;
+    if (!owner || !hs.members[owner.did] || hs.members[owner.did].role !== 'owner') return problems;
+    if (p.due) {
+      if (JSON.stringify(p.sealedTo) !== JSON.stringify(p.sealedTo.slice().sort())) problems.push('plan lists the people out of order (the library wants them strictly ascending)');
+      const ok1 = await S.probe(owner, 'epoch', await epochBody(S, p.reason, p.sealedTo, { epoch: p.epoch, prev: p.prev, history: p.history }));
+      if (!ok1) problems.push('the host refuses the key change plan names (' + p.reason + ' for ' + p.sealedTo.length + ')');
+      // a list one person longer, and one person shorter, must not be what the host takes
+      const extra = fakeDid(900 + S.n), longer = p.sealedTo.concat(extra).sort();
+      if (await S.probe(owner, 'epoch', await epochBody(S, p.reason, longer, { epoch: p.epoch, prev: p.prev, history: p.history }))) problems.push('the host takes a list with a stranger added to the planned one');
+      if (p.sealedTo.length > 1 && await S.probe(owner, 'epoch', await epochBody(S, p.reason, p.sealedTo.slice(1), { epoch: p.epoch, prev: p.prev, history: p.history }))) problems.push('the host takes a list with one person left out of the planned one');
+    }
+    const post = await S.probe(owner, 'post', sealedPost(Math.max(1, hs.epoch.n)));
+    if (post !== cs.canPost(S.ss)) problems.push('canPost=' + cs.canPost(S.ss) + ' but the host ' + (post ? 'takes' : 'refuses') + ' a post');
+    return problems.map((m) => tag + ': ' + m);
+  }
+
+  // ================================================================ names
+  {
+    const R = mulberry(7), alpha = 'abcdefghijklmnopqrstuvwxyz0123456789-ABC_';
+    const list = Array.from(names.RESERVED).concat(['', 'a', 'ab', 'abc', 'a-b', 'a--b', '-ab', 'ab-', 'a'.repeat(31), 'a'.repeat(32), 'a'.repeat(33), 'Garden', 'garden', 'ünï', 'xn--abc', 'abc ', ' abc', 'a.b', 'a/b', 7, null, undefined, {}, []]);
+    for (let i = 0; i < 3000; i++) list.push(Array.from({ length: Math.floor(R() * 36) }, () => alpha[Math.floor(R() * alpha.length)]).join(''));
+    const diff = list.filter((n) => cs.nameError(n) !== names.nameError(n));
+    ok('the reducer and the host give the same verdict and sentence for ' + list.length + ' names (the kept words, the edges of the length, the characters, and random text)', diff.length === 0, JSON.stringify(diff.slice(0, 5)));
+  }
+
+  // ================================================================ the first event, in every shape it can be wrong
+  {
+    const good = (o) => ({ name: 'first-room', host: HOST, policy: Object.assign({ join: 'invite', sealed: true }, o) });
+    const without = (f) => { const b = good(); f(b); return b; };
+    const variants = [
+      ['private, invitation', good()], ['private, open', good({ join: 'open' })], ['private, past shared', good({ history: true })], ['private, past not shared', good({ history: false })],
+      ['not private, no flags', good({ sealed: undefined })], ['not private, both flags no', good({ sealed: false, history: false })],
+      ['not private, past shared', good({ sealed: false, history: true })], ['no flag but a past shared', good({ sealed: undefined, history: true })],
+      ['another home', Object.assign(good(), { host: 'other.example' })], ['no home', without((b) => { delete b.host; })],
+      ['a way to join that does not exist', good({ join: 'closed' })], ['no way to join', without((b) => { delete b.policy.join; })],
+      ['sealed is text', good({ sealed: 'yes' })], ['history is a number', good({ history: 1 })], ['history is null', good({ history: null })],
+      ['a policy field too many', good({ color: 'red' })], ['a field too many', Object.assign(good(), { extra: 1 })], ['a bad name', Object.assign(good(), { name: 'WWW' })],
+      ['a kept name', Object.assign(good(), { name: 'admin' })], ['a double hyphen', Object.assign(good(), { name: 'a--b' })], ['no name', without((b) => { delete b.name; })],
+      ['no policy', without((b) => { delete b.policy; })], ['a policy that is a list', Object.assign(good(), { policy: [] })],
+    ];
+    const bad = []; let applied = 0;
+    for (const [label, body] of variants) {
+      const S = sim(); const r = await S.go(pool[0], 'genesis', body);
+      if (r.x && r.x.applied) applied++;
+      if (S.bad.length) bad.push(label + ': ' + S.bad[0]);
+      // whatever happened, a second first event is refused by both, and the numbering is the same
+      await S.go(pool[1], 'genesis', good());
+      if (S.bad.length && !bad.some((b) => b.startsWith(label))) bad.push(label + ' (the second first event): ' + S.bad[0]);
+    }
+    ok('a first event in ' + variants.length + ' shapes (' + applied + ' of them valid): the host\'s reader and the reducer agree on each, in the same words, and on what follows', bad.length === 0 && applied >= 6 && applied < variants.length, JSON.stringify(bad.slice(0, 3)) + ' applied ' + applied);
+  }
+
+  // ================================================================ a seeded random run
+  const SEEDS = +(process.env.CX_SEEDS || 24), EVENTS = +(process.env.CX_EVENTS || 110);
+  let events = 0, applied = 0, sealedRuns = 0, planned = 0, lastKeyChanges = 0;
+  for (let seed = 1; seed <= SEEDS; seed++) {
+    const R = mulberry(seed * 7919), pick = (a) => a[Math.floor(R() * a.length)], chance = (p) => R() < p;
+    const S = sim(), policy = { join: pick(['open', 'invite']), sealed: seed % 3 !== 0 ? true : false, history: undefined };
+    if (policy.sealed && chance(0.5)) policy.history = true;
+    if (!policy.sealed) delete policy.history;
+    const owner = pool[0];
+    const genBody = { name: 'room-' + seed, host: HOST, policy: Object.assign({}, policy) };
+    if (seed % 11 === 0) genBody.policy.sealed = 'yes';                // a first event that does not apply: everything after it is refused
+    await S.go(owner, 'genesis', genBody);
+    const problems = [];
+    for (let k = 0; k < EVENTS; k++) {
+      const hs = S.hs, members = Object.keys(hs.members);
+      const actor = chance(0.55) && members.length ? pool.find((p) => p.did === pick(members)) || pick(pool) : chance(0.5) ? owner : pick(pool);
+      const poolDid = () => pick(pool).did, anyTarget = () => (chance(0.8) ? poolDid() : chance(0.7) ? fakeDid(1 + Math.floor(R() * 40)) : 'nobody');
+      const roll = R();
+      if (roll < 0.20) {
+        const body = { did: anyTarget() }; const r = R(); if (r < 0.5) body.role = chance(0.9) ? pick(['member', 'admin']) : pick(['owner', 'root']); if (chance(0.03)) body.extra = 1;
+        await S.go(actor, 'member-add', body);
+      } else if (roll < 0.28) await S.go(actor, 'member-join', chance(0.97) ? {} : { x: 1 });
+      else if (roll < 0.40) await S.go(actor, 'member-remove', { did: chance(0.3) ? actor.did : pick((chance(0.9) ? members.filter((d) => d !== owner.did) : members).concat(members.length ? [] : [poolDid()])) });
+      else if (roll < 0.62 && (hs.policy && hs.policy.sealed ? true : chance(0.15))) {
+        const sealed = !!(hs.policy && hs.policy.sealed), n0 = sealed ? hs.epoch.n : 0;
+        const sensible = sealed && hs.members[actor.did] ? (n0 === 0 ? 'create' : hs.epochFresh ? pick(['remove', 'rekey']) : hs.epochPending.length ? 'add' : pick(['rekey', 'remove'])) : pick(['create', 'add', 'remove', 'rekey']);
+        const reason = chance(0.65) ? sensible : pick(['create', 'add', 'remove', 'rekey']);
+        const want = sealed ? (reason === 'add' ? hs.epochPending.slice().sort() : members.slice().sort()) : [actor.did];
+        const list = chance(0.62) ? want : (() => { const l = new Set(chance(0.5) ? want : []); for (let i = 0, c = 1 + Math.floor(R() * 4); i < c; i++) l.add(anyTarget()); return Array.from(l).filter((d) => kd.parseDid(d)).sort(); })();
+        const o = {};
+        if (chance(0.12)) o.epoch = (sealed ? n0 : 0) + pick([0, 2, 5]);
+        if (chance(0.08)) o.prev = kd.b64u(rnd(32));
+        if (chance(0.08)) o.history = !(hs.policy && hs.policy.history);
+        const body = await epochBody(S, reason, list, Object.assign({ epoch: (sealed ? n0 : 0) + 1 }, o));
+        if (chance(0.07)) body.members.count += pick([1, -1]);          // the right hash of the right people, said to be for another number
+        await S.go(actor, 'epoch', body);
+      } else if (roll < 0.93) {
+        const isSealed = !!(hs.policy && hs.policy.sealed), asSealed = chance(0.9) ? isSealed : !isSealed;
+        if (!asSealed) await S.go(actor, 'post', { kind: 'text', text: chance(0.9) ? 'hello' : pick(['', 'x'.repeat(8000), 'x'.repeat(8001)]) });
+        else await S.go(actor, 'post', sealedPost(chance(0.8) && hs.epoch ? Math.max(1, hs.epoch.n) : 1 + Math.floor(R() * 4)));
+      } else if (roll < 0.95) await S.go(actor, 'genesis', { name: 'again-' + k, host: HOST, policy: { join: 'open', sealed: false } }, { cx: chance(0.5) ? null : undefined });
+      else if (roll < 0.98 && S.msgs.length > 1) { const m = pick(S.msgs.slice(1)); await S.go(m.who, m.s.msg.hello.type, m.s.msg.hello.body, { again: m.s, cx: m.s.msg.hello.cx }); }
+      else await S.go(actor, pick(['member-add', 'post', 'epoch']), pick([{ did: poolDid() }, { kind: 'text', text: 'wrong place' }]), { cx: kd.b64u(rnd(32)) });
+      if (k % 6 === 5) problems.push(...(await checkPlan(S, 'seed ' + seed + ' after ' + (k + 1))));
+    }
+    problems.push(...(await checkPlan(S, 'seed ' + seed + ' at the end')));
+    const sealed = !!(S.hs.policy && S.hs.policy.sealed);
+    events += S.n; applied += S.hs.seq - S.hs.disputed.length; if (sealed) { sealedRuns++; lastKeyChanges += S.hs.epoch.n; }
+    ok('seed ' + seed + ' (' + (sealed ? 'private' : policy.sealed ? 'first event refused' : 'not private') + ', ' + (S.hs.policy ? S.hs.policy.join : '-') + '): ' + S.n + ' events, the host\'s reader and the reducer agree on every one, and the plan agrees with the host', S.bad.length === 0 && problems.length === 0, JSON.stringify(S.bad.concat(problems).slice(0, 3)));
+  }
+  ok('the random run was not trivial: ' + events + ' events, ' + applied + ' of them applied, ' + sealedRuns + ' private constellations holding ' + lastKeyChanges + ' key changes in all', events >= SEEDS * EVENTS && applied > events / 4 && sealedRuns >= SEEDS / 2 && lastKeyChanges >= SEEDS, events + ' ' + applied + ' ' + sealedRuns + ' ' + lastKeyChanges);
+
+  // ================================================================ the cap, by add and by join
+  for (const how of ['add', 'join']) {
+    const S = sim();
+    await S.go(pool[0], 'genesis', { name: 'big-' + how, host: HOST, policy: { join: how === 'join' ? 'open' : 'invite', sealed: true } });
+    for (let i = 1; i < cs.MAX_SEALED_MEMBERS; i++) {
+      if (how === 'add') await S.go(pool[0], 'member-add', { did: fakeDid(2000 + i) });
+      else { const who = pool[1 + (i % 7)]; if (S.hs.members[who.did]) await S.go(pool[0], 'member-add', { did: fakeDid(2000 + i) }); else await S.go(who, 'member-join', {}); }
+    }
+    const full = Object.keys(S.hs.members).length;
+    // the next join is by somebody who is NOT in (a join by one who is in would be refused for that, not for the cap)
+    const outsider = { id: await I.makeIdentity({ time: T0 - 2 * HOUR }) }; outsider.did = outsider.id.did; outsider.cert = await I.signInCert(outsider.id, { aud: AUD, now: T0 - 5 * MIN });
+    const CAP = 'This private constellation already holds as many people as it may.';
+    const r1 = await S.go(pool[0], 'member-add', { did: fakeDid(5000) }), r2 = await S.go(outsider, 'member-join', {});
+    ok('the cap (' + how + '): ' + full + ' people are in, the next add is refused by both in the cap\'s words' + (how === 'join' ? ', and so is the next join (an open constellation)' : '') + ', and nothing differs',
+      full === cs.MAX_SEALED_MEMBERS && r1.x.applied === false && r1.x.error === CAP && S.bad.length === 0 && r2.x.applied === false && (how !== 'join' || r2.x.error === CAP), JSON.stringify([full, r1.x.error, r2.x.error, S.bad]));
+    const p = cs.plan(S.ss);
+    ok('the cap (' + how + '): the first key is planned for all ' + full + ' and the host takes it', p.reason === 'create' && p.sealedTo.length === full && (await S.probe(pool[0], 'epoch', await epochBody(S, p.reason, p.sealedTo, { epoch: 1, prev: null }))));
+  }
+  done('cxstate-agreement');
+})().catch((e) => { console.error('CRASH', e); process.exit(2); });
