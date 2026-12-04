@@ -142,7 +142,11 @@ const clone = (x) => JSON.parse(JSON.stringify(x));
 
   // ---- a person's own address
   const web = (hostHeader, p) => new Promise((res, rej) => { const q = http.request({ host: '127.0.0.1', port: H.port, path: p || '/', headers: { host: hostHeader } }, (x) => { let t = ''; x.on('data', (c) => (t += c)); x.on('end', () => res({ status: x.statusCode, text: t, headers: x.headers })); }); q.on('error', rej); q.end(); });
-  r = await web('alice.' + H.host); ok('a name somebody left has no page, and shows nobody else (not the one who tried to take it, not the first holder)', r.status === 404 && r.text.indexOf(bob.id.did) < 0 && r.text.indexOf(alice.id.did) < 0, r.text.slice(0, 120));
+  r = await web('alice.' + H.host); ok('a name somebody left answers 410 (gone, not "no such page"), says so in words, and shows nobody (not the one who tried to take it, not the first holder)', r.status === 410 && /left/.test(r.text) && r.text.indexOf(bob.id.did) < 0 && r.text.indexOf(alice.id.did) < 0, r.status + ' ' + r.text.slice(0, 120));
+  r = await web('alice.' + H.host, '/anything'); ok('...on every path', r.status === 410, r.status);
+  r = await web('alice.' + H.host, '/.well-known/keo/id');
+  v = r.status === 200 ? await hd.verifyRecord(JSON.parse(r.text).record, { host: H.host, name: 'alice', hostKeyZ32: H.hostKey.publicZ32, now: clock }) : null;
+  ok('...except the signed record at the well-known path, which a reader checks and finds "released" (gone, with proof), and which carries no identity log', !!v && v.ok === true && v.status === 'released' && v.seq === 6 && JSON.parse(r.text).log === undefined, r.status + ' ' + JSON.stringify(v));
   r = await web('aliceb.' + H.host);
   ok('name.host serves the person\'s page, with a policy that allows nothing else', r.status === 200 && r.text.indexOf('aliceb') >= 0 && r.text.indexOf(alice.id.did) >= 0 && /default-src 'none'/.test(r.headers['content-security-policy']), r.text.slice(0, 120));
   r = await web('nobody.' + H.host); ok('an unknown name has no page', r.status === 404);
