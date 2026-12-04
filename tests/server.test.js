@@ -124,6 +124,53 @@ const clone = (x) => JSON.parse(JSON.stringify(x));
   r = await call('POST', '/handles', { body: await claim(alice, 'aliceb') });
   ok('alice, with her name released, may take another', r.status === 200, r.text.slice(0, 120));
 
+  // ---- moving a name to another host (a signed pointer; this host never asks the other host)
+  { const dana = await person(), erin = await person();
+    const move = (who, name, to, o) => say(who, { purpose: hd.MOVE_PURPOSE, name, to }, o);
+    const readBack = async (name) => { const x = await call('GET', '/.well-known/keo/id/' + name); return { x, v: await hd.verifyRecord(x.json.record, { host: H.host, name, hostKeyZ32: H.hostKey.publicZ32, now: clock, dev: true }) }; };
+    r = await call('POST', '/handles', { body: await claim(dana, 'dana') });
+    ok('dana claims a name to move', r.status === 200 && r.json.record.attestation.seq === 1);
+    r = await call('POST', '/handles/move', { body: await move(erin, 'dana', 'dana@elsewhere.localhost:9') });
+    ok('somebody else cannot move dana\'s name', r.status === 409 && /do not hold/.test(r.json.error), r.text);
+    for (const [why, to, re] of [['no place given', undefined, /Say where/], ['a place that is not an address', 'not an address', /not an address|Say where/], ['a place with no name', 'elsewhere.localhost:9', /./], ['a place on this very host', 'dana@' + H.host, /another host/],
+      ['a place written in capitals (one spelling only)', 'dana@ELSEWHERE.localhost:9', /./], ['a web address, not name@host', 'dana.elsewhere.localhost:9', /name@host/], ['a constellation address', 'elsewhere.localhost:9/c/dana', /name@host/], ['a name the other host could never give', 'a@elsewhere.localhost:9', /name is/i]]) {
+      r = await call('POST', '/handles/move', { body: await move(dana, 'dana', to) });
+      ok('a move to ' + why + ' is refused', r.status === 422 && re.test(r.json.error), r.status + ' ' + r.text.slice(0, 140));
+    }
+    r = await call('GET', '/.well-known/keo/id/dana'); ok('...and none of those changed the record (still active, seq 1)', r.json.record.attestation.status === 'active' && r.json.record.attestation.seq === 1);
+    { const body = await move(dana, 'dana', 'dana@elsewhere.localhost:9');
+      r = await call('POST', '/handles/move', { body });
+      ok('dana moves it: a signed moved record that names where', r.status === 200 && r.json.record.attestation.status === 'moved' && r.json.record.attestation.to === 'dana@elsewhere.localhost:9' && r.json.record.attestation.seq === 2 && r.json.record.claim === undefined, r.text.slice(0, 220));
+      const again = await call('POST', '/handles/move', { body }); ok('...the same statement is not taken twice', again.status === 409 || again.status === 422, again.text); }
+    { const { x, v: vv } = await readBack('dana');
+      ok('a reader checks the record and gets the pointer', vv.ok === true && vv.status === 'moved' && vv.to === 'dana@elsewhere.localhost:9' && vv.did === dana.id.did && vv.seq === 2, JSON.stringify(vv));
+      ok('...and the host gives no identity log for a moved name', x.json.log === undefined);
+      const forged = clone(x.json.record); forged.attestation.to = 'dana@evil.localhost:9';
+      ok('a changed pointer does not verify', (await hd.verifyRecord(forged, { host: H.host, name: 'dana', hostKeyZ32: H.hostKey.publicZ32, now: clock, dev: true })).ok === false);
+      const noTo = clone(x.json.record); delete noTo.attestation.to;
+      ok('a moved record with its pointer cut off does not verify', (await hd.verifyRecord(noTo, { host: H.host, name: 'dana', hostKeyZ32: H.hostKey.publicZ32, now: clock, dev: true })).ok === false);
+      const asLeft = clone(x.json.record); asLeft.attestation.status = 'released';
+      ok('a moved record shown as a left one does not verify (not signed so, and a left one has no pointer)', (await hd.verifyRecord(asLeft, { host: H.host, name: 'dana', hostKeyZ32: H.hostKey.publicZ32, now: clock, dev: true })).ok === false);
+      { const odd = clone(x.json.record); odd.attestation.status = 'released';      // signed by the host itself, so only the shape rule can refuse it
+        odd.sig = await hk.signHost(H.hostKey.privateKey, hd.ATT_PURPOSE, odd.attestation);
+        ok('even a record the host really signed is refused when a left name carries a pointer', (await hd.verifyRecord(odd, { host: H.host, name: 'dana', hostKeyZ32: H.hostKey.publicZ32, now: clock, dev: true })).ok === false); }
+      ok('a reader that does not know the host is a test one refuses a pointer to a host on this machine', (await hd.verifyRecord(x.json.record, { host: H.host, name: 'dana', hostKeyZ32: H.hostKey.publicZ32, now: clock })).ok === false); }
+    r = await call('POST', '/handles', { body: await claim(erin, 'dana') });
+    ok('erin cannot have a name that moved away: never given to another identity', r.status === 409 && /not given out again/.test(r.json.error), r.text);
+    r = await call('POST', '/handles/move', { body: await move(dana, 'dana', 'dana@elsewhere.localhost:9') });
+    ok('a moved name cannot be moved again (it is not held now)', r.status === 409 && /do not hold/.test(r.json.error), r.text);
+    const web0 = (hostHeader) => new Promise((res, rej) => { const q = http.request({ host: '127.0.0.1', port: H.port, path: '/', headers: { host: hostHeader } }, (x) => { let t = ''; x.on('data', (c) => (t += c)); x.on('end', () => res({ status: x.statusCode, text: t })); }); q.on('error', rej); q.end(); });
+    r = await web0('dana.' + H.host);
+    ok('its own address answers 410 and says where it went', r.status === 410 && /moved to dana@elsewhere\.localhost:9/.test(r.text) && r.text.indexOf(dana.id.did) < 0, r.status + ' ' + r.text.slice(0, 160));
+    r = await call('POST', '/handles', { body: await claim(dana, 'dana') });
+    ok('dana can come back: the name is hers again, with no pointer (seq 3)', r.status === 200 && r.json.record.attestation.status === 'active' && r.json.record.attestation.seq === 3 && r.json.record.attestation.to === undefined, r.text.slice(0, 160));
+    { const vv = (await readBack('dana')).v; ok('...and a reader sees it active', vv.ok === true && vv.status === 'active' && vv.to === undefined && vv.seq === 3, JSON.stringify(vv)); }
+    r = await call('POST', '/handles/release', { body: await say(dana, { purpose: hd.RELEASE_PURPOSE, name: 'dana', to: 'dana@elsewhere.localhost:9' }) });
+    ok('a plain leave that carries a pointer leaves with NO pointer in the record', r.status === 200 && r.json.record.attestation.status === 'released' && r.json.record.attestation.to === undefined, r.text.slice(0, 160));
+    r = await call('POST', '/handles/move', { body: await say(dana, { purpose: hd.RELEASE_PURPOSE, name: 'dana', to: 'dana@elsewhere.localhost:9' }) });
+    ok('a statement made for leaving cannot be used to move (and the other way round)', r.status === 422, r.status + ' ' + r.text.slice(0, 120));
+  }
+
   // ---- one passkey prompt, two hosts
   { const B = await start({ dataDir: path.join(root, 'b'), dev: true, now: () => clock });
     const eve = await I.makeIdentity({ time: clock - 2 * HOUR });
