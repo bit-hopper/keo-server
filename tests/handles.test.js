@@ -45,7 +45,7 @@ const clone = (x) => JSON.parse(JSON.stringify(x));
   let c = await claim('alice');
   let g = await grant(c);
   ok('a host grants a name to a claim signed by the person', g.ok === true && g.attestation.did === alice.did && g.attestation.name === 'alice' && g.attestation.status === 'active', JSON.stringify(g));
-  ok('the attestation names the claim it rests on and lives a week', g.attestation.claim === (await st.helloHash(c.msg.hello)) && Date.parse(g.attestation.exp) - Date.parse(g.attestation.time) === 7 * DAY);
+  ok('the attestation names the claim it rests on, is version 2 and has no expiry', g.attestation.claim === (await st.helloHash(c.msg.hello)) && g.attestation.v === 2 && !('exp' in g.attestation) && Object.keys(g.attestation).sort().join() === 'claim,did,host,name,seq,status,time,type,v');
   await refuses('grant refused: a reserved name', grant(await claim('admin'), { name: 'admin' }), 'kept for the host');
   await refuses('grant refused: a bad name', grant(await claim('Al'), { name: 'Al' }), 'letters');
   await refuses('grant refused: the claim is for another name than the one asked', grant(await claim('bob'), { name: 'alice' }), 'different name');
@@ -60,12 +60,15 @@ const clone = (x) => JSON.parse(JSON.stringify(x));
   ok('a reader with the pinned host key and no call to the host accepts the binding', v.ok === true && v.did === alice.did && v.status === 'active', JSON.stringify(v));
   v = await read(full, { now: T0 + 3 * DAY });
   ok('ok: the person\'s claim is judged as of when the host recorded it, so it holds after the certificate expired', v.ok === true, JSON.stringify(v));
-  await refuses('refused: after the attestation expired', read(full, { now: T0 + 8 * DAY }), 'expired');
+  v = await read(full, { now: T0 + 400 * DAY });
+  ok('a record has no expiry: it still reads as what the host said at its time, a year on (whether the host still says so is asked of the host)', v.ok === true && v.did === alice.did && v.status === 'active', JSON.stringify(v));
+  { const old = clone(full); old.attestation.v = 1; old.attestation.exp = new Date(T0 + 7 * DAY).toISOString();
+    await refuses('refused: a version 1 record (it carried an expiry; the format was dropped with a clean break)', read(old), 'not a handle record'); }
   await refuses('refused: asked for another name', read(full, { name: 'bob' }), 'another address');
   await refuses('refused: asked of another host', read(full, { host: 'example.org' }), 'another address');
   await refuses('refused: the host key is not the one that signed', read(full, { hostKeyZ32: (await hk.generateHostKey()).publicZ32 }), 'did not sign');
   { const r = clone(full); r.attestation.did = (await I.makeIdentity()).did; await refuses('refused: the DID swapped in a signed record', read(r), 'did not sign'); }
-  { const r = clone(full); r.attestation.exp = new Date(T0 + 400 * DAY).toISOString(); await refuses('refused: the expiry stretched', read(r), 'did not sign'); }
+  { const r = clone(full); r.attestation.time = new Date(T0 + 400 * DAY).toISOString(); await refuses('refused: the date changed after the host signed', read(r), 'did not sign'); }
   { const r = clone(full); delete r.claim; await refuses('refused: no claim behind an active record', read(r), 'without the claim'); }
   { // the host binds a name to somebody who never asked: it can sign any attestation, but the claim is the person's
     const mallory = await I.makeIdentity({ time: T0 - HOUR });
@@ -82,9 +85,9 @@ const clone = (x) => JSON.parse(JSON.stringify(x));
   { // a claim that was tampered with after the host recorded it
     const r = clone(full); r.claim.msg.hello.name = 'alice2'; await refuses('refused: the claim changed after the host recorded it', read(r), 'not the one');
   }
-  { // an attestation that lives longer than a record may
-    const att = clone(g.attestation); att.exp = new Date(Date.parse(att.time) + 30 * DAY).toISOString();
-    await refuses('refused: a host that gives its own record a month to live', read({ attestation: att, sig: await hk.signHost(key.privateKey, hd.ATT_PURPOSE, att), claim: c }, { now: T0 + MIN }), 'longer than a record');
+  { // a record dated in the future
+    const att = clone(g.attestation); att.time = new Date(T0 + 3 * DAY).toISOString();
+    await refuses('refused: a host record dated three days ahead of the clock of the reader', read({ attestation: att, sig: await hk.signHost(key.privateKey, hd.ATT_PURPOSE, att), claim: c }, { now: T0 + MIN }), 'future');
   }
   { // the person removed the device in their log, and the host recorded a claim from it afterwards without having heard
     const bob = await I.makeIdentity({ time: T0 - 6 * HOUR });
@@ -106,7 +109,7 @@ const clone = (x) => JSON.parse(JSON.stringify(x));
   }
 
   // ---- release and ordering
-  const rel = Object.assign({}, g.attestation, { seq: 2, status: 'released', time: new Date(T0 + HOUR).toISOString(), exp: new Date(T0 + HOUR + DAY).toISOString() });
+  const rel = Object.assign({}, g.attestation, { seq: 2, status: 'released', time: new Date(T0 + HOUR).toISOString() });
   const relRec = { attestation: rel, sig: await hk.signHost(key.privateKey, hd.ATT_PURPOSE, rel) };
   v = await read(relRec, { now: T0 + 2 * HOUR });
   ok('a released record reads as released, with its DID', v.ok === true && v.status === 'released' && v.seq === 2, JSON.stringify(v));
