@@ -45,11 +45,12 @@ const PURPOSE = 'keo-cx-listing';
   // ---- nothing is listed until its owner says so
   let r = await list();
   ok('a host with constellations and no opt-in lists none', r.status === 200 && r.json.ok === true && r.json.host === H.host && r.json.entries.length === 0 && r.json.next === null, r.text);
-  ok('the summary of a constellation is not changed by the listing (no extra field)', Object.keys((await call('GET', '/c/alpha-club')).json).sort().join() === 'cx,head,host,members,name,ok,policy,seq');
+  ok('the summary of a constellation says it is not listed (and has no other new field)', Object.keys((await call('GET', '/c/alpha-club')).json).sort().join() === 'cx,head,host,listed,members,name,ok,policy,seq' && (await call('GET', '/c/alpha-club')).json.listed === false);
 
   // ---- the owner's statement
   r = await setListed(alice, 'alpha-club', true);
   ok('the owner lists her constellation', r.status === 200 && r.json.ok && r.json.listed === true && r.json.name === 'alpha-club', r.text);
+  ok('...and its summary now says it is listed (and one that is not listed still says so)', (await call('GET', '/c/alpha-club')).json.listed === true && (await call('GET', '/c/beta-club')).json.listed === false);
   r = await list();
   ok('it is then in the listing, with only the summary: name, members, how to join, private or not, the past shared or not', r.json.entries.length === 1 && JSON.stringify(r.json.entries[0]) === JSON.stringify({ name: 'alpha-club', members: 1, join: 'open', sealed: false, history: false }), r.text);
   ok('nothing in the listing is a DID, a key or an id', !/did:|"cx"|head|key/.test(r.text) && r.text.indexOf(cxA) < 0 && r.text.indexOf(alice.id.did) < 0, r.text);
