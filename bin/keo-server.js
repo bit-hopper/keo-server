@@ -7,6 +7,8 @@
 // node bin/keo-server.js forget-copy --data <folder> --host <home host> --name <constellation> [--save <file>]
 //   forget this host's copy of a constellation whose home is another host, and the "stopped" mark on it (see lib/mirror.js forget). If the copy
 //   was stopped, the proof of the two histories is printed (or saved to <file>) first. Safe while the host runs; it makes no copy by itself.
+// node bin/keo-server.js admin-code --data <folder>
+//   make a new one-time code for naming the host's owner (only while it has none; the host also prints one each time it starts without an owner).
 // A real host is reached over https on the standard port; this program speaks plain http and expects that proxy.
 const fs = require('fs'), path = require('path');
 const args = process.argv.slice(2), get = (k) => { const i = args.indexOf(k); return i >= 0 ? args[i + 1] : undefined; };
@@ -22,9 +24,20 @@ if (args[0] === 'forget-copy') {
   console.error('forgot the copy of ' + home + '/c/' + name + (r.seq !== null ? ' (it held ' + r.seq + ' entries)' : '') + (r.wasStopped ? '; it was stopped, the proof of the two histories is ' + (get('--save') ? 'in ' + get('--save') : 'above') : '; it was not stopped'));
   process.exit(0);
 }
+const CODE_NOTE = 'This host has no owner yet. To make yourself its owner, open the Host screen in your webputer and enter this code (single use, good for 24 hours):\n  ';
+if (args[0] === 'admin-code') {
+  if (!dataDir || !fs.existsSync(path.join(dataDir, 'host.sqlite'))) { console.error('usage: node bin/keo-server.js admin-code --data <folder of an existing host>'); process.exit(2); }
+  const { Store } = require('../lib/store.js'), { makeAdmin } = require('../lib/admin.js');
+  const store = new Store(path.join(dataDir, 'host.sqlite'));
+  const code = makeAdmin({ store, clock: Date.now }).issueCode(); store.close();
+  if (!code) { console.error('This host already has an owner, so it makes no code.'); process.exit(1); }
+  console.log(CODE_NOTE + code + '\nA code made before this one no longer works.');
+  process.exit(0);
+}
 const { start } = require('../lib/server.js');
-if (!dataDir) { console.error('usage: node bin/keo-server.js --data <folder> --host <name> [--port <n>] [--bind <address>] [--dev] [--trust-proxy]\n       node bin/keo-server.js forget-copy --data <folder> --host <home host> --name <constellation> [--save <file>]'); process.exit(2); }
+if (!dataDir) { console.error('usage: node bin/keo-server.js --data <folder> --host <name> [--port <n>] [--bind <address>] [--dev] [--trust-proxy]\n       node bin/keo-server.js forget-copy --data <folder> --host <home host> --name <constellation> [--save <file>]\n       node bin/keo-server.js admin-code --data <folder>'); process.exit(2); }
 start({ dataDir, host: get('--host'), port: +(get('--port') || 0), bind: get('--bind'), dev: args.includes('--dev'), trustProxy: args.includes('--trust-proxy') }).then((h) => {
   console.log('keo-server for ' + h.host + ' (' + h.origin + ') listening on ' + h.url);
   console.log('host key ' + h.hostKey.publicZ32);
+  if (h.adminCode) console.log(CODE_NOTE + h.adminCode);
 }).catch((e) => { console.error(e.message); process.exit(1); });
