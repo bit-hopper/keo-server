@@ -9,6 +9,7 @@ const { start } = require('../lib/server.js');
 const { Store } = require('../lib/store.js');
 const hd = require('../lib/handles.js');
 const adm = require('../lib/admin.js');
+const cl = require('../lib/clog.js');
 const I = require('./helpers/identity.js');
 
 const SEC = 1000, MIN = 60 * SEC, HOUR = 60 * MIN, DAY = 24 * HOUR;
@@ -251,6 +252,116 @@ const BIN = path.join(__dirname, '..', 'bin', 'keo-server.js');
   r = await ask(carol, 'names'); ok('a name somebody left is listed as left (and is still not given out again)', r.json.entries.find((e) => e.name === 'gusname').status === 'released');
 
   // ================================================================================================================
+  // 5b. The constellations on the host, the copies it keeps, its counts, and taking a constellation off the listing
+  // ================================================================================================================
+  const cxMake = async (who, name, policy) => { clock += SEC; return call('POST', '/c/' + name + '/events', { body: await say(who, { purpose: cl.EVENT_PURPOSE, cx: null, type: 'genesis', body: { name, host: H.host, policy } }) }); };
+  const cxList = async (who, name, listed) => { clock += SEC; return call('POST', '/c/' + name + '/listing', { body: await say(who, { purpose: 'keo-cx-listing', name, listed }) }); };
+  const cxNames = (rr) => rr.json.entries.map((e) => e.name);
+  const cxA = (await cxMake(bob, 'alpha-club', { join: 'open' })).json.cx;
+  await cxMake(bob, 'alphabet', { join: 'invite' }); await cxMake(bob, 'beta-club', { join: 'open' });
+  await cxMake(bob, 'vault-gamma', { join: 'invite', sealed: true, history: true }); await cxMake(hank, 'hanks-place', { join: 'open' });
+  for (const [op, f] of [['constellations'], ['copies'], ['status'], ['unlist', { name: 'alpha-club' }], ['relist', { name: 'alpha-club' }]]) {
+    r = await ask(bob, op, f); ok('the owner of a constellation, who runs nothing here, may not ask for ' + op, r.status === 403, r.text);
+  }
+  r = await ask(carol, 'constellations');
+  ok('an admin sees every constellation on the host, in name order, with how many people, how it is joined, whether it is private and whether it is listed',
+    r.status === 200 && cxNames(r).join() === 'alpha-club,alphabet,beta-club,hanks-place,vault-gamma' && r.json.total === 5 && r.json.next === null && r.json.entries.every((e) => Object.keys(e).sort().join() === 'delisted,history,join,listed,members,name,sealed' && e.members === 1 && e.listed === false && e.delisted === false), r.text);
+  ok('...a private one says so, and the past shared; an open and an invitation-only one say how they are joined', (() => { const e = (n) => r.json.entries.find((x) => x.name === n); return e('vault-gamma').sealed === true && e('vault-gamma').history === true && e('alpha-club').join === 'open' && e('alpha-club').sealed === false && e('alphabet').join === 'invite'; })(), r.text);
+  ok('...and nothing in the answer is an identity, an id or a key', r.text.indexOf(bob.did) < 0 && r.text.indexOf(hank.did) < 0 && r.text.indexOf(cxA) < 0 && !/did:|"cx"|"head"|key/.test(r.text), r.text);
+  r = await ask(carol, 'constellations', { limit: 2 }); const c2 = await ask(carol, 'constellations', { limit: 2, after: r.json.next });
+  ok('a page of two has a place to go on from, and the next page starts after it', r.json.entries.length === 2 && r.json.next === 'alphabet' && c2.json.entries[0].name === 'beta-club', r.text);
+  { let seenC = [], aft = '', pg = 0; do { const x = await ask(carol, 'constellations', { limit: 2, after: aft }); seenC = seenC.concat(cxNames(x)); aft = x.json.next || ''; pg++; } while (aft && pg < 20);
+    ok('walking the pages gives every constellation once, and the last page has no next', seenC.join() === 'alpha-club,alphabet,beta-club,hanks-place,vault-gamma', seenC.join()); }
+  r = await ask(carol, 'constellations', { after: 'A%' }); ok('a place that is not a name is refused', r.status === 422, r.text);
+  r = await ask(carol, 'constellations', { after: 5 }); ok('...so is one that is not text', r.status === 422, r.text);
+
+  await cxList(bob, 'alpha-club', true); await cxList(bob, 'beta-club', true);
+  r = await ask(carol, 'constellations');
+  ok('what the owners listed shows as listed', r.json.entries.filter((e) => e.listed).map((e) => e.name).join() === 'alpha-club,beta-club', r.text);
+  const stateBefore = JSON.stringify(Object.assign({}, H.store.cx('alpha-club').state, { x: 0 }));
+  r = await ask(carol, 'unlist', { name: 'alpha-club' });
+  ok('an admin takes a constellation off the list', r.status === 200 && r.json.name === 'alpha-club' && r.json.listed === false && r.json.delisted === true, r.text);
+  ok('...it is gone from the public listing and its summary says it is not listed', (await call('GET', '/listing')).json.entries.map((e) => e.name).join() === 'beta-club' && (await call('GET', '/c/alpha-club')).json.listed === false);
+  ok('...nothing else of the constellation changed (its state, with its people and head, is as it was)', JSON.stringify(Object.assign({}, H.store.cx('alpha-club').state, { x: 0 })) === stateBefore && H.store.memberList(H.store.cx('alpha-club').cx).length === 1);
+  r = await ask(carol, 'constellations'); ok('...and the admins see that it was taken off, not just not listed', r.json.entries.find((e) => e.name === 'alpha-club').delisted === true && r.json.entries.find((e) => e.name === 'alpha-club').listed === false && r.json.entries.find((e) => e.name === 'beta-club').delisted === false, r.text);
+  r = await cxList(bob, 'alpha-club', true);
+  ok('its owner may not list it again: told so in words, and it stays off the list', r.status === 403 && /took this constellation off the list/.test(r.json.error) && H.store.listed('alpha-club') === false, r.text);
+  r = await cxList(bob, 'alpha-club', false); ok('...but may say it is not listed (nothing is blocked from being taken off)', r.status === 200 && r.json.listed === false, r.text);
+  r = await cxList(bob, 'beta-club', false); await cxList(bob, 'beta-club', true);
+  ok('a constellation nobody took off the list is listed and unlisted by its owner as before', r.status === 200 && (await call('GET', '/c/beta-club')).json.listed === true);
+  r = await ask(carol, 'unlist', { name: 'alphabet' });
+  ok('an admin may take one off that was never listed, so that it cannot be listed (the flag does not need a listing)', r.status === 200 && (await cxList(bob, 'alphabet', true)).status === 403 && H.store.listed('alphabet') === false);
+  r = await ask(carol, 'unlist', { name: 'alpha-club' }); ok('taking it off twice is not an error', r.status === 200 && r.json.delisted === true, r.text);
+  r = await ask(carol, 'unlist', { name: 'no-such-club' }); ok('a constellation that is not here is a 404', r.status === 404, r.text);
+  for (const bad of [undefined, 7, null, 'X', 'a b', 'x'.repeat(40), ['alpha-club'], { name: 'alpha-club' }]) { r = await ask(carol, 'unlist', { name: bad }); ok('a constellation name that is not one (' + String(JSON.stringify(bad)).slice(0, 20) + ') is refused', r.status === 422 && H.store.listed('beta-club') === true, r.text); }
+  r = await ask(carol, 'relist', { name: 'no-such-club' }); ok('allowing a constellation that is not here is a 404', r.status === 404, r.text);
+  r = await ask(carol, 'relist', { name: 7 }); ok('...and a name that is not text is refused', r.status === 422, r.text);
+  r = await ask(carol, 'relist', { name: 'alpha-club' });
+  ok('an admin allows it again, which lists nothing by itself', r.status === 200 && r.json.delisted === false && H.store.listed('alpha-club') === false, r.text);
+  r = await ask(carol, 'constellations'); ok('...the admins see it as not taken off', r.json.entries.find((e) => e.name === 'alpha-club').delisted === false && r.json.entries.find((e) => e.name === 'alpha-club').listed === false);
+  r = await cxList(bob, 'alpha-club', true); ok('...and its owner may list it again', r.status === 200 && H.store.listed('alpha-club') === true, r.text);
+  r = await ask(carol, 'relist', { name: 'beta-club' }); ok('allowing one that was never taken off changes nothing', r.status === 200 && H.store.listed('beta-club') === true, r.text);
+  r = await ask(alice, 'unlist', { name: 'hanks-place' }); ok('the owner of the host may take one off the list too', r.status === 200, r.text);
+  await ask(alice, 'relist', { name: 'hanks-place' });
+  await ask(carol, 'unlist', { name: 'alphabet' });      // (left taken off: the restart below must still refuse it)
+
+  // ---- the copies this host keeps of other hosts' constellations (written straight into the store here: tests/federation.test.js makes the real ones)
+  const mirrorMod = require('../lib/mirror.js');
+  const putCopy = (host, name, seq, people) => { const members = {}; for (let i = 0; i < people; i++) members['did:keo:m' + i] = { role: 'member', seq: 1 }; H.store.saveMirror(host, name, 'keyz32', { cx: 'cx-' + host + name, seq, members }, [], {}); };
+  putCopy('other.example', 'club-a', 4, 2); putCopy('other.example', 'club-b', 9, 3); putCopy('third.example', 'club-c', 1, 1); putCopy('localhost:9001', 'club-d', 5, 1); putCopy('zebra.example', 'club-e', 2, 2);
+  H.store.setMeta(mirrorMod.forkKey('other.example', 'club-b'), JSON.stringify({ at: 9 }));
+  H.store.setMeta(mirrorMod.forkKey('zebra.example', 'club-e'), JSON.stringify({ at: 2 }));
+  H.store.setMeta(mirrorMod.forkKey('gone.example', 'club-f'), JSON.stringify({ at: 1 }));    // a stopped flag with no copy behind it
+  r = await ask(carol, 'copies');
+  ok('an admin sees the copies: the stopped ones first (on the first page only), then the others in order', r.status === 200 && r.json.stopped.map((e) => e.host + '/' + e.name).join() === 'gone.example/club-f,other.example/club-b,zebra.example/club-e'
+    && r.json.entries.map((e) => e.host + '/' + e.name).join() === 'localhost:9001/club-d,other.example/club-a,third.example/club-c' && r.json.next === null && r.json.total === 5 && r.json.stoppedCount === 3, r.text);
+  ok('...each says where it is from, how far it has been read, how many people, and whether it is stopped', r.json.entries.concat(r.json.stopped).every((e) => Object.keys(e).sort().join() === 'host,members,name,seq,stopped') && r.json.stopped.every((e) => e.stopped === true) && r.json.entries.every((e) => e.stopped === false)
+    && r.json.stopped.find((e) => e.name === 'club-b').seq === 9 && r.json.stopped.find((e) => e.name === 'club-b').members === 3 && r.json.entries.find((e) => e.name === 'club-d').seq === 5, r.text);
+  ok('...a stopped flag with no copy behind it is shown, with nothing read', (() => { const f = r.json.stopped.find((e) => e.name === 'club-f'); return f && f.seq === 0 && f.members === 0; })());
+  ok('...and nothing in it is an identity, a key or an id', !/did:|keyz32|"cx"|"head"/.test(r.text) && r.text.indexOf('cx-other.exampleclub-a') < 0, r.text);
+  r = await ask(carol, 'copies', { limit: 2 }); const k2 = await ask(carol, 'copies', { limit: 2, after: r.json.next });
+  ok('a page of two copies has a place to go on from, the stopped ones are on the first page only, and the next page starts after it', r.json.entries.length === 2 && r.json.next === 'other.example/club-a' && r.json.stopped.length === 3 && k2.json.stopped.length === 0 && k2.json.entries.map((e) => e.name).join() === 'club-c' && k2.json.next === null, r.text + ' | ' + k2.text);
+  { let got = [], aft = '', pg = 0; do { const x = await ask(carol, 'copies', { limit: 1, after: aft }); got = got.concat(x.json.entries.map((e) => e.host + '/' + e.name)); aft = x.json.next || ''; pg++; } while (aft && pg < 20);
+    ok('walking the pages one at a time gives every copy that is not stopped once', got.join() === 'localhost:9001/club-d,other.example/club-a,third.example/club-c', got.join()); }
+  for (const bad of ['x', 'other.example', 'other.example/', '/club-a', 'a b/c', '../a/b', 'a/B', 'a/b/c', 7, 'a'.repeat(400) + '/b']) { r = await ask(carol, 'copies', { after: bad }); ok('a place in the copies that is not one (' + String(JSON.stringify(bad)).slice(0, 24) + ') is refused', r.status === 422, r.text); }
+  mirrorMod.forget(H.store, 'other.example', 'club-b');          // what the console's forget-copy does
+  r = await ask(carol, 'copies'); ok('a copy that was forgotten is gone, and no longer counted as stopped', r.json.total === 4 && r.json.stoppedCount === 2 && r.json.stopped.map((e) => e.name).join() === 'club-f,club-e' && !JSON.stringify(r.json).includes('club-b'), r.text);
+  mirrorMod.forget(H.store, 'gone.example', 'club-f'); mirrorMod.forget(H.store, 'zebra.example', 'club-e');
+  r = await ask(carol, 'copies'); ok('with none stopped the first page says so', r.json.stopped.length === 0 && r.json.stoppedCount === 0 && r.json.entries.length === 3, r.text);
+
+  // ---- the counts
+  r = await ask(carol, 'status');
+  { const all = (await ask(carol, 'names')).json.entries, nm = (s) => all.filter((e) => e.status === s).length, rq = (await requests(carol)).filter((x) => x.status === 'pending').length, ad = (await ask(carol, 'admins')).json.admins.length;
+    ok('the counts say how many names are held, left and moved, how many people run the host, how many requests wait, and the constellations and copies', r.status === 200 && r.json.registration === (await call('GET', '/registration')).json.registration && r.json.names.active === nm('active') && r.json.names.released === nm('released') && r.json.names.moved === nm('moved')
+      && r.json.admins === ad && r.json.waiting === rq && r.json.constellations === 5 && r.json.listed === 2 && r.json.copies === 3 && r.json.stopped === 0, r.text + ' / ' + all.length + ' ' + rq + ' ' + ad);
+    ok('...there are names to count (the check is not of zeros)', r.json.names.active >= 3 && r.json.names.released >= 1 && r.json.admins >= 2, r.text); }
+  H.store.setMeta(mirrorMod.forkKey('other.example', 'club-a'), '{}');
+  r = await ask(carol, 'status'); ok('...and a stopped copy is counted', r.json.stopped === 1 && r.json.copies === 3, r.text);
+  H.store.dropMeta(mirrorMod.forkKey('other.example', 'club-a'));
+  ok('the counts hold no identity and no key', !/did:|key/.test(JSON.stringify(r.json).replace('registration', '')), r.text);
+  await ask(carol, 'set-policy', { policy: 'approval' }); r = await claim(await person(), 'waiter1'); await claim(await person(), 'waiter2');
+  r = await ask(carol, 'status'); ok('a request that waits is counted (and only a waiting one)', r.json.waiting === 2, r.text);
+  await ask(carol, 'decide', { target: (await requests(carol)).find((x) => x.name === 'waiter2').target, name: 'waiter2', accept: false });
+  r = await ask(carol, 'status'); ok('...an answered one is not', r.json.waiting === 1, r.text);
+  await ask(carol, 'set-policy', { policy: 'open' });
+
+  // ---- many at once: the page is never more than a hundred, and a copy's page is filled across the batches it is read in
+  for (let i = 0; i < 120; i++) H.store.q.insCx.run('fill-' + String(i).padStart(3, '0'), 'cxfill' + i, JSON.stringify({ policy: { join: 'open' }, memberCount: 3, seq: 1, head: 'h' }));
+  r = await ask(carol, 'constellations');
+  ok('with a hundred and twenty-five constellations a page is a hundred, and says where to go on', r.json.entries.length === adm.NAMES_PAGE && r.json.next === r.json.entries[99].name && r.json.total === 125, r.json.entries.length + ' ' + r.json.total);
+  r = await ask(carol, 'constellations', { limit: 100000 }); ok('...a bigger page cannot be asked for', r.json.entries.length === adm.NAMES_PAGE, String(r.json.entries.length));
+  r = await ask(carol, 'constellations', { limit: 0 }); const rNeg = await ask(carol, 'constellations', { limit: -4 }); ok('...a page is at least one (a limit of nothing or less is one)', !!(r.json && r.json.entries && r.json.entries.length === 1 && rNeg.json && rNeg.json.entries && rNeg.json.entries.length === 1), r.text + ' | ' + rNeg.text);
+  r = await ask(carol, 'constellations', { after: 'fill-000', limit: 1 }); ok('...a state that holds only a count of its people (as a sealed one may) is shown with that count', r.json.entries[0].name === 'fill-001' && r.json.entries[0].members === 3, r.text);
+  H.store.db.exec("DELETE FROM cx WHERE name LIKE 'fill-%'");
+  for (let i = 0; i < 260; i++) { const nm = 'c-' + String(i).padStart(3, '0'); H.store.saveMirror('bulk.example', nm, 'keyz32', { cx: 'cxb' + i, seq: i, members: {} }, [], {}); if (i < 210 && i % 2 === 0) H.store.setMeta(mirrorMod.forkKey('bulk.example', nm), '{}'); }
+  r = await ask(carol, 'copies');
+  ok('105 stopped copies: the first page gives a hundred of them and says how many there are, then the others', r.json.stopped.length === adm.STOPPED_MAX && r.json.stoppedCount === 105 && r.json.total === 263 && r.json.entries.length === 100, r.json.stopped.length + ' ' + r.json.stoppedCount + ' ' + r.json.total + ' ' + r.json.entries.length);
+  { const want = []; for (let i = 0; i < 260; i++) if (!(i < 210 && i % 2 === 0)) want.push('bulk.example/c-' + String(i).padStart(3, '0'));
+    const got = []; let aft = '', pg = 0; do { const x = await ask(carol, 'copies', { limit: 40, after: aft }); for (const e of x.json.entries) got.push(e.host + '/' + e.name); aft = x.json.next || ''; pg++; } while (aft && pg < 40);
+    ok('walking the copies forty at a time, across the batches they are read in and past the stopped ones, gives every other copy once and in order', got.filter((x) => x.startsWith('bulk.')).join() === want.join() && got.length === want.length + 3, got.length + ' ' + want.length); }
+  H.store.db.exec("DELETE FROM mirrors WHERE host = 'bulk.example'; DELETE FROM meta WHERE k LIKE 'fork:bulk.example/%'");
+
+  // ================================================================================================================
   // 6. After a restart, and an old database
   // ================================================================================================================
   const port = H.port;
@@ -265,6 +376,8 @@ const BIN = path.join(__dirname, '..', 'bin', 'keo-server.js');
   await H.close(); H = await mkHost('a', { port });
   r = await call('POST', '/admin', { body: wOld });
   ok('an older write played back after a restart is still refused (the rule is kept in the database)', r.status === 409 && (await call('GET', '/registration')).json.registration === 'open', r.text);
+  r = await ask(carol, 'constellations');
+  ok('a constellation an admin took off the list is still taken off after a restart, and its owner is still refused', r.json.entries.find((e) => e.name === 'alphabet').delisted === true && (await cxList(bob, 'alphabet', true)).status === 403);
 
   { const old = path.join(root, 'old.sqlite'), d = new DatabaseSync(old);
     d.exec("CREATE TABLE handles (name TEXT PRIMARY KEY, did TEXT NOT NULL, seq INTEGER NOT NULL, status TEXT NOT NULL, record TEXT NOT NULL); CREATE TABLE meta (k TEXT PRIMARY KEY, v TEXT NOT NULL)");
