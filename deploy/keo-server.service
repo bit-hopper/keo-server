@@ -1,0 +1,58 @@
+# systemd unit for keo-server behind a TLS-terminating proxy (see Caddyfile in this folder).
+#
+# Install (as root on the machine; paths are the ones this file assumes, change them here and below together):
+#   useradd --system --home-dir /var/lib/keo-server --shell /usr/sbin/nologin keo
+#   git clone https://github.com/bit-hopper/keo-server.git /opt/keo-server      # code, read-only to the service
+#   cp deploy/keo-server.service /etc/systemd/system/keo-server.service
+#   systemctl daemon-reload && systemctl enable --now keo-server
+#   journalctl -u keo-server -n 30          # the host key and, while the host has no owner, the one-time owner code
+#
+# Needs Node 22.5 or newer (the store uses node:sqlite). Check the path with `command -v node` and `node --version`;
+# if node is under a version manager, put its full path in ExecStart (systemd does not read a login shell's PATH).
+#
+# Replace keo.mydomain.com with the real host name in ExecStart. It must be the name people type after the @ and the name
+# the proxy answers for: the host signs its answers for this name, so changing it later makes a different host.
+
+[Unit]
+Description=keo-server (keo.mydomain.com)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=keo
+Group=keo
+# Creates /var/lib/keo-server owned by the user above. This folder holds the host's signing key and everything people
+# claimed or posted: back it up (stop the service or use `sqlite3 host.sqlite ".backup ..."` for a consistent copy).
+StateDirectory=keo-server
+WorkingDirectory=/opt/keo-server
+ExecStart=/usr/bin/node /opt/keo-server/bin/keo-server.js \
+  --data /var/lib/keo-server \
+  --host keo.mydomain.com \
+  --port 9100 \
+  --bind 127.0.0.1 \
+  --trust-proxy
+# --bind 127.0.0.1: only the proxy on this machine can reach the host; never open port 9100 in the firewall or security group.
+# --trust-proxy: the host takes the LAST address in X-Forwarded-For as the client for its rate limits. That is only right
+#   because the proxy is the sole way in and always sets it; do not combine it with a port that is reachable directly.
+
+Restart=on-failure
+RestartSec=5
+
+# A guess to keep a small shared machine from being starved by a runaway; not measured. Raise it if the host is killed.
+MemoryMax=400M
+
+# The service writes only to its own state folder.
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+LockPersonality=true
+
+[Install]
+WantedBy=multi-user.target

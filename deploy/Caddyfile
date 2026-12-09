@@ -1,0 +1,26 @@
+# Caddy in front of keo-server: gets and renews the certificate for the host name and passes requests to the host.
+#
+# Before it can get a certificate:
+#   - a DNS A record (and AAAA, if the machine has an IPv6 address) for keo.mydomain.com pointing at this machine;
+#   - ports 80 and 443 open to the internet (cloud security group AND the machine's own firewall). Port 80 is used for the
+#     certificate check and redirects to https. Port 9100 (the host itself) stays closed.
+#   - nothing else listening on 80 or 443. If another program already does (a web server for another project), do not run a
+#     second Caddy: add the block below to that server's configuration instead.
+#
+# Install: put this file at /etc/caddy/Caddyfile (or append the block to the existing one), then `systemctl reload caddy`.
+# Check: `curl -s https://keo.mydomain.com/.well-known/keo/host.json` should answer with the host's signed key record.
+
+keo.mydomain.com {
+	# The Host header goes through unchanged (Caddy's default), which the host needs for names and for the key record.
+	# Caddy sets X-Forwarded-For from the connecting address and discards any value a client sent, which is what the
+	# host's --trust-proxy expects (it reads the last entry). Not tested here: look at one request in the host's log
+	# or limiter before relying on it.
+	reverse_proxy 127.0.0.1:9100
+
+	# The host sends its own Access-Control-Allow-Origin (the extension calls it from the browser): do not add CORS here.
+	encode zstd gzip
+}
+
+# Not here yet: person.keo.mydomain.com addresses (name.host). They need a wildcard certificate, which Caddy can get only with
+# a DNS-provider plugin built in and a DNS challenge, and a `*.keo.mydomain.com` DNS record. Leave them out until
+# `name@host`, constellations and the Host screen work through the single name above.
