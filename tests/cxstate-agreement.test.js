@@ -152,6 +152,26 @@ const view = (s) => kd.canonicalJson(JSON.parse(JSON.stringify({ cx: s.cx, name:
   let events = 0, applied = 0, sealedRuns = 0, planned = 0, lastKeyChanges = 0;
   for (let seed = 1; seed <= SEEDS; seed++) {
     const R = mulberry(seed * 7919), pick = (a) => a[Math.floor(R() * a.length)], chance = (p) => R() < p;
+    // A public post (a postcard in the clear): mostly a good card, else one of the ways a card or its body can be wrong, and the two sizes at the cap.
+    const para = (t) => ({ type: 'paragraph', content: [{ type: 'text', text: t }] });
+    const goodCard = () => ({ v: 1, kind: 'postcard', title: 'Hi', doc: { type: 'doc', content: [para('some words')] } });
+    const sizedCard = (n) => { const c = goodCard(); c.title = ''; c.doc.content = [para('x'.repeat(15000)), para('')]; c.doc.content[1].content[0].text = 'x'.repeat(n - Buffer.byteLength(JSON.stringify(c))); return c; };
+    const cardPost = () => {
+      const c = goodCard();
+      switch (pick(['good', 'good', 'good', 'nowords', 'kind', 'field', 'picture', 'link', 'notcard', 'extra', 'nocard', 'exact', 'over'])) {
+        case 'nowords': c.doc.content = [{ type: 'paragraph' }]; break;
+        case 'kind': c.kind = 'poster'; break;
+        case 'field': c.admin = 1; break;
+        case 'picture': c.doc.content.push({ type: 'image', attrs: { src: 'x' } }); break;
+        case 'link': c.doc.content = [{ type: 'paragraph', content: [{ type: 'text', text: 'a', marks: [{ type: 'link', attrs: { href: 'javascript:alert(1)' } }] }] }]; break;
+        case 'notcard': return { kind: 'card', card: 'hello' };
+        case 'extra': return { kind: 'card', card: c, text: 'a' };
+        case 'nocard': return { kind: 'card' };
+        case 'exact': return { kind: 'card', card: sizedCard(32000) };
+        case 'over': return { kind: 'card', card: sizedCard(32001) };
+      }
+      return { kind: 'card', card: c };
+    };
     const S = sim(), policy = { join: pick(['open', 'invite']), sealed: seed % 3 !== 0 ? true : false, history: undefined };
     if (policy.sealed && chance(0.5)) policy.history = true;
     if (!policy.sealed) delete policy.history;
@@ -185,7 +205,8 @@ const view = (s) => kd.canonicalJson(JSON.parse(JSON.stringify({ cx: s.cx, name:
         await S.go(actor, 'epoch', body);
       } else if (roll < 0.93) {
         const isSealed = !!(hs.policy && hs.policy.sealed), asSealed = chance(0.9) ? isSealed : !isSealed;
-        if (!asSealed) await S.go(actor, 'post', { kind: 'text', text: chance(0.9) ? 'hello' : pick(['', 'x'.repeat(8000), 'x'.repeat(8001)]) });
+        if (!asSealed && chance(0.3)) await S.go(actor, 'post', cardPost());
+        else if (!asSealed) await S.go(actor, 'post', { kind: 'text', text: chance(0.9) ? 'hello' : pick(['', 'x'.repeat(8000), 'x'.repeat(8001)]) });
         else await S.go(actor, 'post', sealedPost(chance(0.8) && hs.epoch ? Math.max(1, hs.epoch.n) : 1 + Math.floor(R() * 4)));
       } else if (roll < 0.95) await S.go(actor, 'genesis', { name: 'again-' + k, host: HOST, policy: { join: 'open', sealed: false } }, { cx: chance(0.5) ? null : undefined });
       else if (roll < 0.98 && S.msgs.length > 1) { const m = pick(S.msgs.slice(1)); await S.go(m.who, m.s.msg.hello.type, m.s.msg.hello.body, { again: m.s, cx: m.s.msg.hello.cx }); }

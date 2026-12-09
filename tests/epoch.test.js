@@ -90,6 +90,7 @@ const sealedBody = (epoch, n) => ({ v: 1, suite: ke.BODY_SUITE, epoch, salt: kd.
   // ================================================================ no key yet: nothing may be posted
   await refuses('a sealed post before any key exists', W.send(alice, 'post', { kind: 'sealed', sealed: sealedBody(1) }), 'no key yet');
   await refuses('a plain-text post in a private constellation', W.send(alice, 'post', { kind: 'text', text: 'hello' }), 'not a post');
+  await refuses('a postcard in the clear in a private constellation', W.send(alice, 'post', { kind: 'card', card: { v: 1, kind: 'postcard', title: '', doc: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'hello' }] }] } } }), 'not a post');
 
   // ================================================================ the first key
   await refuses('only an owner or an admin may change the key (a person who is not in)', W.key(bob, { reason: 'create', dids: [did(alice)] }), 'owner or an admin');

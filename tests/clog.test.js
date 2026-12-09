@@ -71,6 +71,36 @@ const clone = (x) => JSON.parse(JSON.stringify(x));
   await refuses('a post whose text is not text', send(bob, 'post', { kind: 'text', text: { a: 1 } }), 'not a post');
   await refuses('a post to another constellation', send(bob, 'post', { kind: 'text', text: 'a' }, { cx: 'x'.repeat(43) }), 'another constellation');
 
+  // ---- a postcard in a constellation that is not private (a public post)
+  {
+    const para = (t) => ({ type: 'paragraph', content: [{ type: 'text', text: t }] });
+    const card = (o) => Object.assign({ v: 1, kind: 'postcard', title: 'Hello', doc: { type: 'doc', content: [para('some words')] } }, o || {});
+    const before = state.posts.length;
+    r = await send(bob, 'post', { kind: 'card', card: card() });
+    ok('a member posts a postcard', r.ok === true && state.posts.length === before + 1 && state.posts[before].did === bob.id.did && state.posts[before].card.title === 'Hello' && state.posts[before].text === undefined, JSON.stringify(r.error));
+    ok('...and a reply names an earlier post', (await send(bob, 'post', { kind: 'card', card: card({ replyTo: { id: entries[entries.length - 1].receipt.event } }) })).ok === true);
+    await refuses('a non-member cannot post a postcard', send(dave, 'post', { kind: 'card', card: card() }), 'Only a member');
+    await refuses('a postcard with an extra field in the body', send(bob, 'post', { kind: 'card', card: card(), admin: true }), 'not a post');
+    await refuses('a postcard and a text in one body', send(bob, 'post', { kind: 'card', card: card(), text: 'a' }), 'not a post');
+    await refuses('a postcard that is not a card', send(bob, 'post', { kind: 'card', card: 'hello' }), 'not a card');
+    await refuses('a postcard with no card', send(bob, 'post', { kind: 'card' }), 'not a card');
+    await refuses('a postcard with no words', send(bob, 'post', { kind: 'card', card: card({ doc: { type: 'doc', content: [{ type: 'paragraph' }] } }) }), 'some words');
+    await refuses('a postcard of another kind', send(bob, 'post', { kind: 'card', card: card({ kind: 'poster' }) }), 'not a postcard');
+    await refuses('a postcard with a field a card does not have', send(bob, 'post', { kind: 'card', card: card({ admin: 1 }) }), 'does not allow');
+    await refuses('a postcard with a picture in it', send(bob, 'post', { kind: 'card', card: card({ doc: { type: 'doc', content: [para('a'), { type: 'image', attrs: { src: 'x' } }] } }) }), 'picture');
+    await refuses('a postcard with a link that is not a web or mail address', send(bob, 'post', { kind: 'card', card: card({ doc: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'a', marks: [{ type: 'link', attrs: { href: 'javascript:alert(1)' } }] }] }] } }) }), 'web or mail');
+    await refuses('a postcard that answers something that is not a post id', send(bob, 'post', { kind: 'card', card: card({ replyTo: { id: 'nope' } }) }), 'answers');
+    // the size: 32,000 bytes of JSON is taken and one more is not (the card checker alone accepts far more than that)
+    // (one run of text may hold at most 20,000 characters, so the padding is split over two paragraphs)
+    const sized = (n) => { const c = card({ title: '' }); c.doc.content = [para('x'.repeat(15000)), para('')]; const pad = n - Buffer.byteLength(JSON.stringify(c)); c.doc.content[1].content[0].text = 'x'.repeat(pad); return c; };
+    const exact = sized(32000), over = sized(32001);
+    ok('setup: the two sized cards are exactly 32,000 and 32,001 bytes and both pass the card checker', Buffer.byteLength(JSON.stringify(exact)) === 32000 && Buffer.byteLength(JSON.stringify(over)) === 32001 && !require('../vendor/keo-cxpost.js').cardError(exact) && !require('../vendor/keo-cxpost.js').cardError(over));
+    ok('a postcard of exactly 32,000 bytes is taken', (await send(bob, 'post', { kind: 'card', card: exact })).ok === true);
+    await refuses('a postcard one byte over', send(bob, 'post', { kind: 'card', card: over }), 'too long');
+    // the other kinds are not changed by this one
+    ok('a plain text post is still taken beside a postcard', (await send(bob, 'post', { kind: 'text', text: 'still fine' })).ok === true);
+  }
+
   // ---- who may add and remove whom
   await refuses('a member may not add somebody', send(bob, 'member-add', { did: carol.id.did }), 'owner or an admin');
   r = await send(alice, 'member-add', { did: carol.id.did, role: 'admin' });

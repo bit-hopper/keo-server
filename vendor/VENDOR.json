@@ -5,6 +5,12 @@
     "sha256": "decd17f19be6f02fe3d27dabb7fb899a38385187a37d10767d6c6d93ea7d58d0",
     "note": "Copied byte for byte. Do not edit here: change it in keowebputer and copy again. tests/vendor.test.js checks the hash, and the copy in keowebputer too when KEO_REPO names it."
   },
+  "keo-cxpost.js": {
+    "from": "keowebputer shell/keo-cxpost.js",
+    "keowebputerCommit": "4f3b5db",
+    "sha256": "4cbf2599dfe31f0a29b3aff6fa0926118b77d49b622f7de86334dceb3dc22659",
+    "note": "Copied byte for byte. Only cardError and MAX_POST_BYTES are used here: the host checks the SHAPE of a postcard in a constellation that is not private (it holds nothing secret, so it can read it), and never seals or opens one. It needs vendor/keo-epoch.js beside it and loads no other file. Do not edit here: change it in keowebputer and copy again. tests/vendor.test.js checks the hash, and the copy in keowebputer too when KEO_REPO names it."
+  },
   "keo-epoch.js": {
     "from": "keowebputer shell/keo-epoch.js",
     "keowebputerCommit": "4268b1c",
