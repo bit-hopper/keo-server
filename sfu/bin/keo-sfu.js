@@ -9,6 +9,7 @@
 //   --allow-unencrypted-media    REQUIRED, and meant for developers: until frame encryption is built the people running this relay can see every call.
 //   --bind / --port              where the signalling listens (default 127.0.0.1:4443; put a TLS proxy in front, as for the host).
 //   --listen-ip / --announce-ip  where media is received and what a browser is told to send to (the public address of a machine behind NAT or a cloud network).
+//   --exit-when-stdin-closes     stop when the input this program was started with is closed (for a program that starts it and must be able to end it).
 //   --rtc-ports                  the UDP and TCP port range media uses (default 40000-40199: open exactly these in the firewall).
 // The program checks the media worker against worker-hashes.json before it starts it, and does not start without a match (npm run fetch-worker).
 const fs = require('node:fs'), crypto = require('node:crypto');
@@ -48,4 +49,8 @@ if (cmd !== 'run') die('usage: node bin/keo-sfu.js init --secret <file>\n       
   log('warn', 'media is NOT end-to-end encrypted: this relay is for developers only');
   log('info', 'keo-sfu on ' + (get('--bind') || '127.0.0.1') + ':' + relay.port + ' for ' + host + '; worker ' + c.key + ' ' + c.bin.slice(0, 12) + ' (checked); media ports ' + ports[1] + '-' + ports[2]);
   process.on('SIGINT', () => stop('interrupted')); process.on('SIGTERM', () => stop('terminated'));
+  // A program that starts this one and keeps its input open (the desktop app) ends the relay by closing that input, which also happens when the
+  // starter dies for any reason: on some systems a signal cannot be sent to a child in a way it can answer, and a relay left behind would keep
+  // its media ports and its worker. Without the flag, input is never read.
+  if (args.includes('--exit-when-stdin-closes')) { process.stdin.on('end', () => stop('the program that started this one closed its input')); process.stdin.on('error', () => stop('input failed')); process.stdin.resume(); }
 })().catch((e) => { console.error('keo-sfu: ' + (e && e.message || e)); process.exit(1); });

@@ -8,7 +8,7 @@ Status (2026-12-10): slice 2 of 4. One relay runs rooms of up to 8 people over s
 
 - `lib/protocol.js` the ops a person may ask and the events they are told, with limits and validation. `lib/room.js` the rules (media-agnostic; one person's calls are taken one at a time). `lib/engine-mediasoup.js` the media server behind the interface written at the end of room.js. `lib/relay.js` the HTTP face: `GET /v1/events` (server-sent events, bearer ticket) and `POST /v1/rpc` (bearer session id). `lib/worker-bin.js` and `scripts/fetch-worker.mjs` the hash-checked media worker program.
 - `vendor/relay-ticket.js` is a byte copy of keo-server's `lib/relay-ticket.js` (do not edit here).
-- `client/keo-sfu-client.mjs` the browser side (uses mediasoup-client). `bin/keo-sfu.js` the command line.
+- `client/keo-sfu-client.mjs` the browser side (uses mediasoup-client). `bin/keo-sfu.js` the command line. `--exit-when-stdin-closes` makes the program end when the input it was started with is closed: the keo desktop app (the keo-desktop repository, `lib/relay.js`) starts it that way, so a relay does not outlive the app. The app makes its own tickets with the same `vendor/relay-ticket.js`, under the host label `keo.test`; see its README and keo-server DESIGN.md section 20.
 
 ## Run
 
