@@ -1,0 +1,7 @@
+node_modules/
+worker/mediasoup-worker
+worker/mediasoup-worker.exe
+scratch/
+*.log
+.keo-sfu/
+tests/page/*.bundle.js

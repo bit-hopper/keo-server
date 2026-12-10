@@ -4,6 +4,9 @@
 //   --host         the name this host answers for (tinylil.world). With --dev it may be localhost:<port> and is the default.
 //   --bind         the address to listen on (default 127.0.0.1: put a TLS-terminating proxy in front for a real host)
 //   --trust-proxy  the client is the LAST address in X-Forwarded-For (for the rate limits). ONLY behind a proxy you run that always sets it.
+//   --relay-secret <file> --relay-url <url>   (DEV ONLY for now) run the route that hands members a ticket for a call at the relay program keo-sfu: the file holds the
+//                  secret both programs share (hex, at least 32 bytes; `node bin/keo-sfu.js init` in keo-sfu makes one), the address is where members reach the relay.
+//                  Without both, the host offers no calls. The relay never holds this host's key.
 // node bin/keo-server.js forget-copy --data <folder> --host <home host> --name <constellation> [--save <file>]
 //   forget this host's copy of a constellation whose home is another host, and the "stopped" mark on it (see lib/mirror.js forget). If the copy
 //   was stopped, the proof of the two histories is printed (or saved to <file>) first. Safe while the host runs; it makes no copy by itself.
@@ -36,7 +39,12 @@ if (args[0] === 'admin-code') {
 }
 const { start } = require('../lib/server.js');
 if (!dataDir) { console.error('usage: node bin/keo-server.js --data <folder> --host <name> [--port <n>] [--bind <address>] [--dev] [--trust-proxy]\n       node bin/keo-server.js forget-copy --data <folder> --host <home host> --name <constellation> [--save <file>]\n       node bin/keo-server.js admin-code --data <folder>'); process.exit(2); }
-start({ dataDir, host: get('--host'), port: +(get('--port') || 0), bind: get('--bind'), dev: args.includes('--dev'), trustProxy: args.includes('--trust-proxy') }).then((h) => {
+let relay;
+if (get('--relay-secret') || get('--relay-url')) {
+  if (!get('--relay-secret') || !get('--relay-url') || !fs.existsSync(get('--relay-secret'))) { console.error('--relay-secret <an existing file> and --relay-url <address> go together'); process.exit(2); }
+  relay = { secret: Buffer.from(fs.readFileSync(get('--relay-secret'), 'utf8').trim(), 'hex'), url: get('--relay-url') };
+}
+start({ dataDir, host: get('--host'), port: +(get('--port') || 0), bind: get('--bind'), dev: args.includes('--dev'), trustProxy: args.includes('--trust-proxy'), relay }).then((h) => {
   console.log('keo-server for ' + h.host + ' (' + h.origin + ') listening on ' + h.url);
   console.log('host key ' + h.hostKey.publicZ32);
   if (h.adminCode) console.log(CODE_NOTE + h.adminCode);

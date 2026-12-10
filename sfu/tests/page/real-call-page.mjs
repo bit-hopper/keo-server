@@ -1,0 +1,67 @@
+// The page the real-browser test drives (tests/real-call.mjs): joins a call with the client library, sends a drawn camera as simulcast and a tone as audio,
+// takes everybody else's audio and video as they appear, and reports what arrived. The camera is a canvas (the headless build's own fake camera ends its track
+// at once): same encoders and RTP path as a real camera, not a real camera.
+import { joinCall } from '../../client/keo-sfu-client.mjs';
+
+let call = null, name = '';
+const log = [], mine = new Map(), got = new Map();   // got: producerId -> { consumer, kind, peer }
+const holder = document.createElement('div'); document.body.appendChild(holder);
+const note = (s) => log.push(s);
+
+async function takeOne(p, spatial) {
+  if (got.has(p.producer)) return;
+  got.set(p.producer, { pending: true });
+  try {
+    const r = await call.consume(p.producer, p.kind === 'video' && spatial !== undefined ? { spatialLayer: spatial } : undefined);
+    got.set(p.producer, { consumer: r.consumer, kind: p.kind, peer: p.peer, info: r.info });
+    const el = document.createElement(p.kind === 'video' ? 'video' : 'audio'); el.autoplay = true; el.muted = true; el.playsInline = true; if (p.kind === 'video') { el.width = 160; el.height = 90; }
+    el.srcObject = new MediaStream([r.track]); holder.appendChild(el); el.play().catch(() => {});
+  } catch (e) { got.delete(p.producer); note('consume failed: ' + e.message); }
+}
+
+// o: { relay, ticket, who, send, w, h, kbps: [low, mid, high], sim, startLayer }
+window.go = async (o) => {
+  name = o.who;
+  call = await joinCall({ relay: o.relay, ticket: o.ticket });
+  call.on('producer-added', (p) => takeOne(p, o.startLayer));
+  call.on('producer-removed', (p) => { const g = got.get(p.producer); if (g && g.consumer) { g.consumer.close(); } got.delete(p.producer); note('removed ' + p.producer); });
+  call.on('peer-left', (p) => note('left ' + p.peer));
+  call.on('peer-joined', (p) => note('joined ' + p.peer));
+  call.on('closed', (d) => note('closed ' + d.reason));
+  call.on('lost', (d) => note('lost ' + d.reason));
+  call.on('consumer-layers', (d) => note('layers ' + d.consumerId + ' ' + d.spatial));
+  for (const p of call.hello.producers) await takeOne(p, o.startLayer);
+  if (!o.send) return { sending: false, you: call.hello.you };
+  const { w, h, kbps } = o;
+  const cv = document.createElement('canvas'); cv.width = w; cv.height = h; holder.appendChild(cv);
+  const g = cv.getContext('2d'); let t = 0;
+  const draw = () => { t++; g.fillStyle = `hsl(${(t * 2) % 360},50%,30%)`; g.fillRect(0, 0, w, h);
+    for (let i = 0; i < 12; i++) { g.fillStyle = `hsl(${(i * 30 + t * 3) % 360},80%,60%)`; g.beginPath(); g.arc((i * 97 + t * (2 + i)) % w, (i * 53 + t * (1 + i / 2)) % h, 20 + i * 3, 0, 7); g.fill(); }
+    for (let i = 0; i < 300; i++) { g.fillStyle = `rgba(${Math.random() * 255 | 0},${Math.random() * 255 | 0},${Math.random() * 255 | 0},0.5)`; g.fillRect(Math.random() * w, Math.random() * h, 3, 3); } };
+  setInterval(draw, 1000 / 30); draw();
+  const ac = new AudioContext(); const osc = ac.createOscillator(); const dest = ac.createMediaStreamDestination(); osc.connect(dest); osc.start(); await ac.resume();
+  const vt = cv.captureStream(30).getVideoTracks()[0], at = dest.stream.getAudioTracks()[0];
+  const simulcast = o.sim
+    ? [{ rid: 'r0', scaleResolutionDownBy: 4, maxBitrate: kbps[0] * 1000 }, { rid: 'r1', scaleResolutionDownBy: 2, maxBitrate: kbps[1] * 1000 }, { rid: 'r2', scaleResolutionDownBy: 1, maxBitrate: kbps[2] * 1000 }]
+    : [{ maxBitrate: kbps[0] * 1000 }];
+  const out = await call.send({ video: vt, audio: at, simulcast, codecOptions: { videoGoogleStartBitrate: o.sim ? kbps[2] : kbps[0] } });
+  return { sending: true, you: call.hello.you, videoId: out.video.id, audioId: out.audio.id };
+};
+
+window.setAllLayers = async (spatial) => { for (const [, g] of got) if (g.consumer && g.kind === 'video') await call.setLayers(g.consumer.id, spatial); };
+window.consumeRefused = async (producerId) => { try { await call.consume(producerId); return 'accepted'; } catch (e) { return e.status + ' ' + e.message; } };
+window.rawRpc = async (op, args) => { try { return { ok: true, result: await call.rpc(op, args) }; } catch (e) { return { ok: false, status: e.status, error: e.message }; } };
+window.leave = () => call.leave();
+window.log = () => log.slice();
+window.ended = () => call ? call.ended : null;
+window.state = () => ({ peers: [...call.state.peers.keys()], producers: [...call.state.producers.keys()], consuming: [...got.entries()].filter(([, g]) => g.consumer).map(([id, g]) => ({ id, kind: g.kind, peer: g.peer, type: g.info.type })) });
+window.stats = async () => {
+  const s = await call.stats(), out = { inV: [], inA: 0, outV: [] };
+  if (s.recv) for (const r of s.recv.values()) {
+    // ssrc 1234 is mediasoup's own bandwidth probe stream, not a person's video
+    if (r.type === 'inbound-rtp' && r.kind === 'video' && r.ssrc !== 1234) out.inV.push({ ssrc: r.ssrc, bytes: r.bytesReceived, pk: r.packetsReceived, lost: r.packetsLost, dec: r.framesDecoded, w: r.frameWidth, h: r.frameHeight });
+    if (r.type === 'inbound-rtp' && r.kind === 'audio') out.inA++;
+  }
+  if (s.send) for (const r of s.send.values()) if (r.type === 'outbound-rtp' && r.kind === 'video') out.outV.push({ rid: r.rid || '', bytes: r.bytesSent, frames: r.framesEncoded, w: r.frameWidth, h: r.frameHeight, qlr: r.qualityLimitationReason });
+  return out;
+};

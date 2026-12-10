@@ -1,0 +1,13 @@
+{
+  "note": "sha256 of the prebuilt mediasoup-worker program, per mediasoup version and platform. `asset` is the .tgz as published on the project's release page, `bin` is the program inside it. Recorded 2026-12-10 from a download made by hand (the win32 program is byte-identical to the one that ran in the earlier capacity spike; the linux program is byte-identical to the one mediasoup's own install put on a linux machine). This is trust on first use: it protects against a later substitution, not against a release that was already bad when it was recorded. Add a platform only after downloading its asset yourself and reading the hashes (node scripts/fetch-worker.mjs --record).",
+  "3.34.1": {
+    "win32-x64": {
+      "asset": "4099fddd450a4c776d5a551caa2890d4f99c28d7bf0efebc9525ba9986e108aa",
+      "bin": "030f6c5a07d0c6e83247e3d53dbf22a08ff5330f2657b8ccfac44ec5cb7d6b73"
+    },
+    "linux-x64-kernel6": {
+      "asset": "70de4904bcbe1688264be3f5ce8f925aa8edb0df31a09a200180178e4c85d2f0",
+      "bin": "15e4c045898b1f99ca4441fe4504abb39ed85e479c5bd76ee7eb8e0778f687b3"
+    }
+  }
+}

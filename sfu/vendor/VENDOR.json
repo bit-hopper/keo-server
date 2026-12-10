@@ -1,0 +1,7 @@
+{
+  "relay-ticket.js": {
+    "from": "keo-server lib/relay-ticket.js",
+    "sha256": "0c4868d111ece030e4bfe3ebe2dfec1a188ea1602bec0283362c10d4715c5780",
+    "note": "Copied byte for byte. The ticket a host hands a member and the check the relay makes of it must be one piece of code, so the two cannot disagree. Do not edit here: change it in keo-server and copy again. tests/vendor.test.js checks the hash, and the copy in keo-server too when KEO_SERVER_REPO names it."
+  }
+}

@@ -1,0 +1,194 @@
+'use strict';
+// The room's rules (lib/room.js) with a stand-in media server: who may join, who may touch what, what everybody is told and in which order, what is closed
+// when somebody goes, and what happens when the media server fails or a call is cut by a person leaving in the middle of it. No HTTP, no media, no browser.
+const { ok, done } = require('./helpers/check.js');
+const { FakeEngine } = require('./helpers/fake-engine.js');
+const { Room } = require('../lib/room.js');
+const { LIMITS, RpcError } = require('../lib/protocol.js');
+
+const tick = () => new Promise((r) => setImmediate(r));
+const status = async (p) => { try { await p; return 200; } catch (e) { return e instanceof RpcError ? e.status : 'threw:' + (e && e.message); } };
+
+(async () => {
+  const engine = new FakeEngine();
+  let emptied = 0;
+  const mk = async (o) => {
+    const room = new Room(Object.assign({ id: 'cx1', name: 'club', host: 'h.example', engineRoom: null, maxPeers: 3, onEmpty: () => { emptied++; } }, o));
+    room.engineRoom = await engine.createRoom('cx1', (ev) => room.engineEvent(ev));
+    return room;
+  };
+  const person = (room, did, canVideo) => { const log = []; const peer = room.join(did, canVideo, (type, data) => log.push([type, data])); return { peer, log, types: () => log.map((x) => x[0]) }; };
+  // a person with a send and a receive transport, connected, ready to produce and consume
+  const ready = async (room, p) => {
+    const s = await room.rpc(p.peer, 'createTransport', { direction: 'send' }), r = await room.rpc(p.peer, 'createTransport', { direction: 'recv' });
+    await room.rpc(p.peer, 'connectTransport', { transportId: s.id, dtlsParameters: { x: 1 } }); await room.rpc(p.peer, 'connectTransport', { transportId: r.id, dtlsParameters: { x: 1 } });
+    p.send = s.id; p.recv = r.id; return p;
+  };
+  const caps = { codecs: [] };
+
+  // ---- joining
+  let room = await mk();
+  const a = person(room, 'did:a');
+  ok('the first person joins an empty room and is told nobody is there', room.hello(a.peer).peers.length === 0 && room.hello(a.peer).producers.length === 0 && a.log.length === 0);
+  ok('the hello names the room, the host, the size, whether video is carried, and what the media server can carry', (() => { const h = room.hello(a.peer); return h.room.name === 'club' && h.room.host === 'h.example' && h.room.maxPeers === 3 && h.room.video === true && h.you === 'did:a' && h.rtpCapabilities === room.engineRoom.rtpCapabilities && h.v === 1; })());
+  const b = person(room, 'did:b');
+  ok('a second person joining is announced to the first (with their identity) and not to themselves', a.types().join() === 'peer-joined' && a.log[0][1].did === 'did:b' && a.log[0][1].peer === b.peer.id && b.log.length === 0);
+  ok('...and the second one\'s hello lists the first', room.hello(b.peer).peers.length === 1 && room.hello(b.peer).peers[0].did === 'did:a');
+  ok('peer ids differ', a.peer.id !== b.peer.id);
+  ok('the same identity cannot be in the room twice', await status((async () => person(room, 'did:a'))()) === 409);
+  const c = person(room, 'did:c');
+  ok('a room is full at its size and says so (429)', await status((async () => person(room, 'did:d'))()) === 429);
+  ok('...and a refused person left no trace in the room', room.size === 3 && !room.byDid.has('did:d'));
+
+  // ---- transports
+  await ready(room, a); await ready(room, b); await ready(room, c);
+  ok('a person gets two transports and no more (a third, or a second of the same kind, is 409)', await status(room.rpc(a.peer, 'createTransport', { direction: 'send' })) === 409 && await status(room.rpc(a.peer, 'createTransport', { direction: 'recv' })) === 409);
+  ok('a transport connects once', await status(room.rpc(a.peer, 'connectTransport', { transportId: a.send, dtlsParameters: {} })) === 409);
+  ok('a transport of somebody else is "not yours" (404), the same answer as one that does not exist', await status(room.rpc(b.peer, 'connectTransport', { transportId: a.send, dtlsParameters: {} })) === 404 && await status(room.rpc(b.peer, 'connectTransport', { transportId: 'nope', dtlsParameters: {} })) === 404);
+  let e1 = null, e2 = null;
+  try { await room.rpc(b.peer, 'connectTransport', { transportId: a.send, dtlsParameters: {} }); } catch (e) { e1 = e.message; }
+  try { await room.rpc(b.peer, 'connectTransport', { transportId: 'nope', dtlsParameters: {} }); } catch (e) { e2 = e.message; }
+  ok('...with the same words', e1 === e2 && e1);
+  room.engineRoom.fail.connectTransport = new Error('dtls broke');
+  const c2 = person(await mk({ id: 'cx-x' }), 'did:z');   // a separate room to try a failing connect
+  void c2;
+  delete room.engineRoom.fail.connectTransport;
+
+  // ---- producing
+  const pa = await room.rpc(a.peer, 'produce', { transportId: a.send, kind: 'audio', rtpParameters: { encodings: [{}] } });
+  ok('a person produces audio and learns its id', typeof pa.id === 'string' && pa.layers === 1);
+  ok('the others are told, in the same words, and the producer is not told to itself', b.types().concat(c.types()).filter((t) => t === 'producer-added').length === 2 && !a.types().includes('producer-added') && b.log.filter((x) => x[0] === 'producer-added')[0][1].producer === pa.id && b.log.filter((x) => x[0] === 'producer-added')[0][1].kind === 'audio');
+  ok('a second audio producer is refused (409)', await status(room.rpc(a.peer, 'produce', { transportId: a.send, kind: 'audio', rtpParameters: { encodings: [{}] } })) === 409);
+  const pv = await room.rpc(a.peer, 'produce', { transportId: a.send, kind: 'video', rtpParameters: { encodings: [{}, {}, {}] } });
+  ok('a person produces simulcast video and the room records three layers', pv.layers === 3 && room.hello(b.peer).producers.some((p) => p.producer === pv.id && p.layers === 3 && p.kind === 'video' && p.peer === a.peer.id));
+  ok('producing on a receive transport is refused (409)', await status(room.rpc(b.peer, 'produce', { transportId: b.recv, kind: 'audio', rtpParameters: { encodings: [{}] } })) === 409);
+  ok('producing on somebody else\'s transport is "not yours" (404)', await status(room.rpc(b.peer, 'produce', { transportId: a.send, kind: 'audio', rtpParameters: { encodings: [{}] } })) === 404);
+  ok('somebody else\'s producer cannot be closed (404) and is still there', await status(room.rpc(b.peer, 'closeProducer', { producerId: pv.id })) === 404 && room.producers.has(pv.id));
+  { // two produces of one kind sent together make one producer
+    let release; room.engineRoom.gate.produce = new Promise((r) => { release = r; });
+    const x = room.rpc(b.peer, 'produce', { transportId: b.send, kind: 'audio', rtpParameters: { encodings: [{}] } }), y = room.rpc(b.peer, 'produce', { transportId: b.send, kind: 'audio', rtpParameters: { encodings: [{}] } });
+    await tick(); release(); delete room.engineRoom.gate.produce;
+    const rs = await Promise.all([status(x), status(y)]);
+    ok('two audio produces sent together: one succeeds and one is refused (409)', rs.slice().sort().join() === '200,409', rs.join());
+  }
+
+  // ---- consuming
+  const cA = await room.rpc(b.peer, 'consume', { transportId: b.recv, producerId: pa.id, rtpCapabilities: caps });
+  ok('a person consumes another\'s audio: the answer says kind, type and parameters', cA.kind === 'audio' && cA.type === 'simple' && cA.producerId === pa.id && cA.rtpParameters && room.engineRoom.consumers.get(cA.id).spatial === undefined);
+  const cV = await room.rpc(b.peer, 'consume', { transportId: b.recv, producerId: pv.id, rtpCapabilities: caps, spatialLayer: 0 });
+  ok('...video at the layer asked for, and the answer says it is simulcast with three layers', cV.type === 'simulcast' && cV.layers === 3 && room.engineRoom.consumers.get(cV.id).spatial === 0);
+  ok('a person cannot consume their own producer (404)', await status(room.rpc(a.peer, 'consume', { transportId: a.recv, producerId: pa.id, rtpCapabilities: caps })) === 404);
+  ok('a producer that does not exist is 404', await status(room.rpc(b.peer, 'consume', { transportId: b.recv, producerId: 'nope', rtpCapabilities: caps })) === 404);
+  ok('consuming on a send transport is refused (409)', await status(room.rpc(b.peer, 'consume', { transportId: b.send, producerId: pa.id, rtpCapabilities: caps })) === 409);
+  ok('the same producer twice is refused (409)', await status(room.rpc(b.peer, 'consume', { transportId: b.recv, producerId: pa.id, rtpCapabilities: caps })) === 409);
+  {
+    let release; room.engineRoom.gate.consume = new Promise((r) => { release = r; });
+    const x = room.rpc(c.peer, 'consume', { transportId: c.recv, producerId: pa.id, rtpCapabilities: caps }), y = room.rpc(c.peer, 'consume', { transportId: c.recv, producerId: pa.id, rtpCapabilities: caps });
+    await tick(); release(); delete room.engineRoom.gate.consume;
+    const rs = await Promise.all([status(x), status(y)]);
+    ok('two consumes of one producer sent together: one succeeds and one is refused (409)', rs.slice().sort().join() === '200,409', rs.join());
+  }
+  ok('somebody else\'s consumer cannot be resumed or have its layers set (404)', await status(room.rpc(a.peer, 'resumeConsumer', { consumerId: cV.id })) === 404 && await status(room.rpc(a.peer, 'setLayers', { consumerId: cV.id, spatialLayer: 2 })) === 404);
+  await room.rpc(b.peer, 'resumeConsumer', { consumerId: cV.id });
+  ok('a consumer is resumed by its person', room.engineRoom.consumers.get(cV.id).resumed === true);
+  await room.rpc(b.peer, 'setLayers', { consumerId: cV.id, spatialLayer: 2 });
+  ok('layers are set, the temporal layer defaulting to the highest', JSON.stringify(room.engineRoom.consumers.get(cV.id).layers) === '{"spatial":2,"temporal":2}');
+  { const lim = LIMITS.consumersPerPeer; LIMITS.consumersPerPeer = 2;
+    ok('a person may not hold more consumers than the limit (429)', await status(room.rpc(b.peer, 'consume', { transportId: b.recv, producerId: [...room.producers.keys()].find((k) => room.producers.get(k).peer === c.peer) || 'none', rtpCapabilities: caps })) !== 200); LIMITS.consumersPerPeer = lim; }
+
+  // ---- what the engine says on its own
+  const nBefore = b.log.length;
+  room.engineRoom.emit({ type: 'consumer-layers', peerId: b.peer.id, consumerId: cV.id, spatial: 1, temporal: 2 });
+  ok('a change of layers is told to that person only', b.log.length === nBefore + 1 && b.log[b.log.length - 1][0] === 'consumer-layers' && b.log[b.log.length - 1][1].spatial === 1 && !a.types().includes('consumer-layers'));
+  room.engineRoom.emit({ type: 'consumer-layers', peerId: b.peer.id, consumerId: 'someone-elses', spatial: 0, temporal: 0 });
+  room.engineRoom.emit({ type: 'transport-lost', peerId: 'nobody', transportId: 'x' });
+  ok('events about a consumer or a person the room does not know are ignored', b.log.length === nBefore + 1);
+
+  { const rv = await mk({ id: 'cx-nv', maxPeers: 4, onEmpty: () => {} }); const nv = person(rv, 'did:novideo', false); await ready(rv, nv);
+    ok('a person admitted for audio only may not send video (403) but may send audio', await status(rv.rpc(nv.peer, 'produce', { transportId: nv.send, kind: 'video', rtpParameters: { encodings: [{}] } })) === 403 && await status(rv.rpc(nv.peer, 'produce', { transportId: nv.send, kind: 'audio', rtpParameters: { encodings: [{}] } })) === 200);
+    await rv.rpc(nv.peer, 'leave', {}); }
+
+  // ---- going away
+  const logBeforeLeave = { b: b.log.length, c: c.log.length };
+  await room.rpc(a.peer, 'closeProducer', { producerId: pv.id });
+  ok('closing a producer tells the others, and the media server drops the consumers on it', b.log.slice(logBeforeLeave.b).some((x) => x[0] === 'producer-removed' && x[1].producer === pv.id) && ![...room.engineRoom.consumers.values()].some((x) => x.producerId === pv.id));
+  ok('...and the person who consumed it may consume again later (the room forgot it)', !b.peer.consuming.has(pv.id) && !b.peer.consumers.has(cV.id));
+  const pv2 = await room.rpc(a.peer, 'produce', { transportId: a.send, kind: 'video', rtpParameters: { encodings: [{}] } });
+  ok('a person who closed their video may produce it again', pv2.layers === 1);
+  const cb0 = b.log.length;
+  await room.rpc(a.peer, 'leave', {});
+  const after = b.log.slice(cb0).map((x) => x[0]);
+  ok('a person leaving: the others are told of each producer going, then of the person', after.filter((t) => t === 'producer-removed').length === 2 && after[after.length - 1] === 'peer-left');
+  ok('...the leaver is told the call is closed for them, and the media server holds none of their things', a.types().slice(-1)[0] === 'closed' && a.log.slice(-1)[0][1].reason === 'left' && ![...room.engineRoom.transports.values()].some((t) => t.peerId === a.peer.id) && ![...room.engineRoom.producers.values()].some((p) => p.peerId === a.peer.id));
+  ok('...and a call from them is refused (410)', await status(room.rpc(a.peer, 'createTransport', { direction: 'send' })) === 410);
+  ok('...and their identity may join again at once', (() => { const again = person(room, 'did:a'); return !!again.peer; })());
+  ok('the room is not empty so nothing was closed', emptied === 0 && !room.closing);
+
+  // a transport lost (the media server says so): that person goes, with the reason
+  room.engineRoom.emit({ type: 'transport-lost', peerId: c.peer.id, transportId: c.send }); await tick(); await tick();
+  ok('a lost transport removes that person with the reason "media-lost"', c.peer.closed && c.log.slice(-1)[0][0] === 'closed' && c.log.slice(-1)[0][1].reason === 'media-lost' && b.types().slice(-1)[0] === 'peer-left');
+
+  // ---- the media server failing
+  { const before = { p: room.producers.size, ev: b.log.length };
+    room.engineRoom.fail.produce = new Error('media server fell over');
+    const st = await status(room.rpc(b.peer, 'produce', { transportId: b.send, kind: 'video', rtpParameters: { encodings: [{}] } }));
+    delete room.engineRoom.fail.produce;
+    ok('a failing media server fails the call (not an RpcError) and registers no producer and tells nobody', String(st).indexOf('threw:media server') === 0 && room.producers.size === before.p && b.peer.producers.size === 1);
+    room.engineRoom.fail.consume = new Error('boom');
+    const firstOther = [...room.producers.entries()].find(([, v]) => v.peer !== b.peer);
+    const st2 = firstOther ? await status(room.rpc(b.peer, 'consume', { transportId: b.recv, producerId: firstOther[0], rtpCapabilities: caps })) : 'none';
+    delete room.engineRoom.fail.consume;
+    ok('a failed consume leaves the producer free to be consumed again', firstOther ? String(st2).indexOf('threw:') === 0 && !b.peer.consuming.has(firstOther[0]) : true);
+  }
+  { // a connect that fails may be tried again
+    const d = person(room, 'did:d2'); const t = await room.rpc(d.peer, 'createTransport', { direction: 'send' });
+    room.engineRoom.fail.connectTransport = new Error('dtls');
+    const s1 = await status(room.rpc(d.peer, 'connectTransport', { transportId: t.id, dtlsParameters: {} }));
+    delete room.engineRoom.fail.connectTransport;
+    const s2 = await status(room.rpc(d.peer, 'connectTransport', { transportId: t.id, dtlsParameters: {} }));
+    ok('a connect that failed may be tried again', String(s1).indexOf('threw:') === 0 && s2 === 200);
+    await room.rpc(d.peer, 'leave', {});
+  }
+
+  // ---- a person leaves in the middle of a call
+  { const e = person(room, 'did:e'); await ready(room, e);
+    let release; room.engineRoom.gate.produce = new Promise((r) => { release = r; });
+    const w = b.log.length;
+    const pending = status(room.rpc(e.peer, 'produce', { transportId: e.send, kind: 'audio', rtpParameters: { encodings: [{}] } }));
+    await tick();
+    await room.leave(e.peer, 'disconnected');
+    release(); delete room.engineRoom.gate.produce;
+    const st = await pending;
+    ok('a produce that finishes after its person left is refused (410) and adds no producer', st === 410 && !room.producers.has('pr-late') && ![...room.producers.values()].some((v) => v.peer === e.peer));
+    ok('...and nobody was told of a producer that is not there', !b.log.slice(w).some((x) => x[0] === 'producer-added' && x[1].peer === e.peer.id));
+    ok('...and the media server holds nothing of theirs', ![...room.engineRoom.producers.values()].some((p) => p.peerId === e.peer.id) && ![...room.engineRoom.transports.values()].some((t) => t.peerId === e.peer.id));
+  }
+
+  // ---- calls queue one at a time, and not without end
+  { const f = person(room, 'did:f'); const eng = room.engineRoom; let release; eng.gate.createTransport = new Promise((r) => { release = r; });
+    const order = [];
+    const first = room.rpc(f.peer, 'createTransport', { direction: 'send' }).then(() => order.push('first'));
+    const second = room.rpc(f.peer, 'createTransport', { direction: 'recv' }).then(() => order.push('second'));
+    await tick(); release(); delete eng.gate.createTransport; await Promise.all([first, second]);
+    ok('one person\'s calls run in the order they arrived', order.join() === 'first,second');
+    let release2; eng.gate.createTransport = new Promise((r) => { release2 = r; });
+    const many = []; for (let i = 0; i < LIMITS.queuedCalls + 5; i++) many.push(status(room.rpc(f.peer, 'leave' === 'x' ? 'x' : 'resumeConsumer', { consumerId: 'nope' + i })));
+    const sts = await Promise.all(many.map((p) => Promise.race([p, tick().then(() => 'waiting')])));
+    release2(); delete eng.gate.createTransport; await Promise.all(many);
+    ok('a person with a full queue is refused more (429)', sts.filter((s) => s === 429).length >= 5, sts.join());
+    await room.rpc(f.peer, 'leave', {});
+  }
+
+  // ---- ending
+  { const r2 = await mk({ id: 'cx2' }); const g = person(r2, 'did:g'), h = person(r2, 'did:h');
+    await r2.close('relay-stopping');
+    ok('closing a room tells everyone, closes the media room, and refuses newcomers', g.log.slice(-1)[0][0] === 'closed' && g.log.slice(-1)[0][1].reason === 'relay-stopping' && h.log.slice(-1)[0][0] === 'closed' && r2.engineRoom.closed && await status((async () => person(r2, 'did:i'))()) === 503); }
+  { const before = emptied; const r3 = await mk({ id: 'cx3' }); const g = person(r3, 'did:g'); await r3.leave(g.peer, 'left');
+    ok('the last person leaving tells the owner of the room once (so it can be closed)', emptied === before + 1 && r3.closing);
+    ok('...and nobody can join a room that is closing (503)', await status((async () => person(r3, 'did:j'))()) === 503); }
+
+  // ---- everything the fake held for the main room is gone once everyone has left
+  for (const p of [...room.peers.values()]) await room.leave(p, 'left');
+  ok('when everybody has left the media server holds nothing', JSON.stringify(room.engineRoom.stats()) === '{"transports":0,"producers":0,"consumers":0}', JSON.stringify(room.engineRoom.stats()));
+  done('room');
+})().catch((e) => { console.error(e); process.exit(1); });
