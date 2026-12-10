@@ -220,6 +220,84 @@ const view = (s) => kd.canonicalJson(JSON.parse(JSON.stringify({ cx: s.cx, name:
   }
   ok('the random run was not trivial: ' + events + ' events, ' + applied + ' of them applied, ' + sealedRuns + ' private constellations holding ' + lastKeyChanges + ' key changes in all', events >= SEEDS * EVENTS && applied > events / 4 && sealedRuns >= SEEDS / 2 && lastKeyChanges >= SEEDS, events + ' ' + applied + ' ' + sealedRuns + ' ' + lastKeyChanges);
 
+  // ================================================================ rooms: a parent, settings, a look
+  // Neither side can see the parent's people (only the home host can), so what is compared is the rest: the shape of a room's first event, the settings and
+  // the look, who may change them, a sealed look's key rules, and a room that does not keep its chat.
+  {
+    const gen = (o) => Object.assign({ name: 'rm-shape', host: HOST, policy: { join: 'open' }, parent: 'the-parent' }, o);
+    const shapes = [
+      ['a room', gen()], ['a room with settings', gen({ room: { voice: true, video: true, ephemeral: true } })], ['a room with settings all off', gen({ room: { voice: false, video: false, ephemeral: false } })],
+      ['a room with an empty set of settings', gen({ room: {} })], ['video without voice', gen({ room: { video: true } })], ['video with voice off', gen({ room: { voice: false, video: true } })],
+      ['a setting that is text', gen({ room: { voice: 'yes' } })], ['a setting that is null', gen({ room: { ephemeral: null } })], ['a setting too many', gen({ room: { voice: true, cover: 'x' } })],
+      ['settings that are a list', gen({ room: [] })], ['settings that are text', gen({ room: 'voice' })], ['settings and no parent', (() => { const g = gen({ room: { voice: true } }); delete g.parent; return g; })()],
+      ['a parent that is a number', gen({ parent: 5 })], ['a parent that is null', gen({ parent: null })], ['a parent that is a list', gen({ parent: ['a'] })], ['a parent with a capital', gen({ parent: 'Parent' })],
+      ['a parent that is a kept name', gen({ parent: 'admin' })], ['a parent that is empty', gen({ parent: '' })], ['a parent with a double hyphen', gen({ parent: 'a--b' })],
+      ['a private room', gen({ policy: { join: 'invite', sealed: true } })], ['a private room with the past shared', gen({ policy: { join: 'invite', sealed: true, history: true } })],
+      ['a room that names itself as its parent', gen({ parent: 'rm-shape' })], ['a field too many', gen({ cover: 'x' })]
+    ];
+    const bad = []; let took = 0;
+    for (const [label, body] of shapes) {
+      const S = sim(); const r = await S.go(pool[0], 'genesis', body);
+      if (r.x && r.x.applied) took++;
+      if (S.bad.length) bad.push(label + ': ' + S.bad[0]);
+    }
+    ok('a room\'s first event in ' + shapes.length + ' shapes (' + took + ' valid): the host\'s reader and the reducer agree on each, in the same words, and on the state', bad.length === 0 && took >= 6 && took < shapes.length, JSON.stringify(bad.slice(0, 3)) + ' took ' + took);
+
+    let roomEvents = 0, roomSets = 0, roomSetsApplied = 0, ephemeralRefusals = 0, sealedLooks = 0;
+    const sealedLook = (n) => ({ v: 1, suite: ke.BODY_SUITE, epoch: n, salt: kd.b64u(rnd(16)), ct: kd.b64u(rnd(chance0() ? 40 : 3000)) });
+    let chanceR = mulberry(4242); const chance0 = () => chanceR() < 0.85;
+    for (let seed = 1; seed <= 14; seed++) {
+      const R = mulberry(seed * 104729), pick = (a) => a[Math.floor(R() * a.length)], chance = (p) => R() < p;
+      const sealedRoom = seed % 2 === 0, owner = pool[0];
+      const S = sim();
+      await S.go(owner, 'genesis', { name: 'rm-' + seed, host: HOST, policy: { join: pick(['open', 'invite']), sealed: sealedRoom }, parent: 'the-parent', room: chance(0.5) ? { voice: chance(0.5), ephemeral: chance(0.3) } : undefined });
+      const problems = [];
+      for (let k = 0; k < 70; k++) {
+        const hs = S.hs, members = Object.keys(hs.members);
+        const actor = chance(0.6) && members.length ? pool.find((p) => p.did === pick(members)) || pick(pool) : chance(0.5) ? owner : pick(pool);
+        const roll = R();
+        if (roll < 0.22) {
+          const body = {};
+          const flag = (name) => { const v = R(); if (v < 0.35) return; body[name] = v < 0.7 ? true : v < 0.97 ? false : pick(['yes', 1, null]); };
+          flag('voice'); flag('video'); flag('ephemeral');
+          if (chance(0.3)) body.join = chance(0.9) ? pick(['open', 'invite']) : 'anyone';
+          if (hs.policy && hs.policy.sealed) {
+            const n0 = hs.epoch ? hs.epoch.n : 0;
+            if (chance(0.93)) body.sealed = sealedLook(chance(0.85) ? Math.max(1, n0) : 1 + Math.floor(R() * 4));
+            if (chance(0.05)) body.title = 'in the clear';
+            if (chance(0.03)) delete body.sealed;
+            sealedLooks++;
+          } else {
+            if (chance(0.7)) body.title = chance(0.85) ? 'Room ' + k : pick(['', 'x'.repeat(81), 'a\nb', ' padded', 5, 'x'.repeat(80)]);
+            if (chance(0.5)) body.activity = chance(0.85) ? 'Jamming' : pick(['', 'y'.repeat(41), 'y'.repeat(40), 'two\nlines', null]);
+            if (chance(0.4)) body.pinned = chance(0.9) ? chance(0.5) : 'yes';
+            if (chance(0.04)) body.cover = 'data:image/png;base64,AAAA';
+            if (chance(0.04)) body.sealed = sealedLook(1);
+          }
+          roomSets++;
+          const r = await S.go(actor, 'room-set', body);
+          if (r.x && r.x.applied) roomSetsApplied++;
+        } else if (roll < 0.34) await S.go(actor, 'member-add', { did: pick(pool).did });
+        else if (roll < 0.40) await S.go(actor, 'member-join', {});
+        else if (roll < 0.46) await S.go(actor, 'member-remove', { did: chance(0.3) ? actor.did : pick(members.length ? members : [pick(pool).did]) });
+        else if (roll < 0.62 && sealedRoom) {
+          const n0 = hs.epoch ? hs.epoch.n : 0;
+          const reason = n0 === 0 ? 'create' : hs.epochFresh ? 'remove' : hs.epochPending.length ? 'add' : 'rekey';
+          const want = reason === 'add' ? hs.epochPending.slice().sort() : members.slice().sort();
+          await S.go(actor, 'epoch', await epochBody(S, reason, chance(0.85) ? want : [pick(pool).did]));
+        } else if (roll < 0.95) {
+          const before = S.hs.seq - S.hs.disputed.length;
+          const r = await S.go(actor, 'post', sealedRoom ? sealedPost(chance(0.8) && hs.epoch ? Math.max(1, hs.epoch.n) : 1) : { kind: 'text', text: 'hello' });
+          if (r.x && !r.x.applied && /does not keep its chat/.test(r.x.error || '')) ephemeralRefusals++;
+        } else await S.go(actor, 'room-set', {});
+        roomEvents++;
+        if (k % 10 === 9) problems.push(...(await checkPlan(S, 'room seed ' + seed)));
+      }
+      ok('room seed ' + seed + ' (' + (sealedRoom ? 'private' : 'not private') + '): the host\'s reader and the reducer agree on every event, in the same words, on the whole state and on the plan', S.bad.length === 0 && problems.length === 0, JSON.stringify(S.bad.concat(problems).slice(0, 3)));
+    }
+    ok('the room run was not trivial: ' + roomEvents + ' events, ' + roomSets + ' changes of a room (' + roomSetsApplied + ' taken, ' + sealedLooks + ' for private rooms), ' + ephemeralRefusals + ' posts refused for a room that keeps no chat', roomSets > 60 && roomSetsApplied > 15 && ephemeralRefusals > 0, roomSets + ' ' + roomSetsApplied + ' ' + ephemeralRefusals);
+  }
+
   // ================================================================ the cap, by add and by join
   for (const how of ['add', 'join']) {
     const S = sim();

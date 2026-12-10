@@ -16,5 +16,11 @@
     "keowebputerCommit": "4268b1c",
     "sha256": "9ba3bb360fd72b53694b8bbebc3c5fbc27734753d91d6d2f16ed2697f5c74241",
     "note": "Copied byte for byte. Only epochError, copiesError, copyFor, membersHash, bodyError and the constants are used here (the host never opens a key), so keo-mlkem.js is NOT vendored: it is loaded only by the functions that seal and open. Do not edit here: change it in keowebputer and copy again. tests/vendor.test.js checks the hash, and the copy in keowebputer too when KEO_REPO names it."
+  },
+  "keo-cxroom.js": {
+    "from": "keowebputer shell/keo-cxroom.js",
+    "keowebputerCommit": "c15ef7f",
+    "sha256": "e9b36b78a127857a4e1a1a822bb95f40c6488034e1295296f3dc765c7778fe7b",
+    "note": "Copied byte for byte. The host checks the settings of a room and the look of one that is not private with these rules (mechanicsError, lookError); it never seals or opens a look. It loads no other file. Do not edit here: change it in keowebputer and copy again. tests/vendor.test.js checks the hash, and the copy in keowebputer too when KEO_REPO names it."
   }
 }
