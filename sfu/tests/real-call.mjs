@@ -231,6 +231,36 @@ try {
     ok('once everybody holds the new key nothing is dropped for an unknown epoch any more', all.every((i) => dEnd2[i] - dEnd[i] <= 2), JSON.stringify([dEnd, dEnd2]));
     const seen1 = await Promise.all(all.map((i) => pages[i].evaluate(() => window.state().consuming.map((c) => c.id).sort().join())));
     ok('nobody restarted or re-joined for any of it: every page is taking the same streams as before', seen0.every((x, i) => x === seen1[i] && x.length > 0));
+
+    // ---- a person given ONLY the newest key: somebody who joins after the key changes is given the current epoch forward only (shell/keo-epoch.js), never the older ones.
+    // They read what is sealed under the newest epoch and nothing sealed under an older one. To make an older epoch appear in the call, one caller is stepped back to sealing under
+    // the previous epoch (it still holds the newest key too, as a caller who had not yet taken a key change would hold only the older ones).
+    const winP = async (pgs, secs) => {
+      const a = await Promise.all(pgs.map(pstats)); await sleep(secs * 1000); const b = await Promise.all(pgs.map(pstats));
+      return pgs.map((_, k) => ({ fps: b[k].inV.map((s) => (s.dec - (a[k].inV.find((x) => x.ssrc === s.ssrc) || { dec: 0 }).dec) / secs), audio: b[k].inA.map((x, j) => x.samples > ((a[k].inA[j] || {}).samples || 0) && x.level > 0) }));
+    };
+    const J = await extra(people[N], { who: 'late', send: true, w: 640, h: 360, kbps: [150, 300, 600], sim: false, e2ee: { space: SPACE, epoch: E3, keyHex: K3HEX } });
+    ok('a person given only the newest key joins and sends', !!J.r && J.r.sending === true, JSON.stringify(J.r));
+    const cJ0 = await pcounts(J.page);
+    ok('...their worker holds that one epoch and no other', cJ0.epochs.length === 1 && cJ0.epochs[0] === E3 && cJ0.current === E3, JSON.stringify(cJ0.epochs));
+    ok('...everybody is taking everybody (' + (N + 1) + ' people)', await until(async () => (await Promise.all([J.page, ...all.map((i) => pages[i])].map((pg) => pg.evaluate(() => window.state().consuming.length)))).every((c) => c === 2 * N), 30000));
+    await sleep(8000);
+    const pgsAll = [J.page, ...all.map((i) => pages[i])];
+    const wj = await winP(pgsAll, 6);
+    ok('...they read every stream of the callers, video at 5 frames a second or more and audio loud (all sealed under the newest epoch)', wj[0].fps.length === N && Math.min(...wj[0].fps) >= 5 && wj[0].audio.length === N && wj[0].audio.every(Boolean), JSON.stringify(wj[0].fps.map((f) => +f.toFixed(1))));
+    ok('...and every caller reads theirs as well as the rest', all.every((i) => wj[i + 1].fps.length === N && Math.min(...wj[i + 1].fps) >= 5), JSON.stringify(all.map((i) => wj[i + 1].fps.map((f) => +f.toFixed(1)))));
+    // one caller steps back to sealing under the previous epoch: those who hold it read it, the person given only the newest key does not
+    await pages[1].evaluate((o) => window.setKeys(o.e, o.k), { e: E2, k: allKeys });
+    await sleep(5000);
+    const dJ0 = (await pcounts(J.page)).counts.dropped.epoch || 0, wm = await winP(pgsAll, 6), dJ1 = (await pcounts(J.page)).counts.dropped.epoch || 0;
+    ok('a caller sealing under the previous epoch is still read by every caller who holds it (and they read the person given only the newest key)', all.every((i) => wm[i + 1].fps.length === N && Math.min(...wm[i + 1].fps) >= 5), JSON.stringify(all.map((i) => wm[i + 1].fps.map((f) => +f.toFixed(1)))));
+    ok('...but not by the person given only the newest key: that one stream is lost, the other ' + (N - 1) + ' are read, and the frames are dropped for an unknown epoch', wm[0].fps.length === N && wm[0].fps.filter((f) => f >= 5).length === N - 1 && wm[0].fps.filter((f) => f <= 0.5).length === 1 && dJ1 - dJ0 > 50, JSON.stringify([wm[0].fps.map((f) => +f.toFixed(1)), dJ0, dJ1]));
+    await pages[1].evaluate((o) => window.setKeys(o.e, o.k), { e: E3, k: allKeys });
+    await sleep(6000);
+    const wb = await winP(pgsAll, 6);
+    ok('when that caller is back under the newest epoch the person given only the newest key reads every stream again', wb[0].fps.length === N && Math.min(...wb[0].fps) >= 5, JSON.stringify(wb[0].fps.map((f) => +f.toFixed(1))));
+    await J.page.evaluate(() => window.leave());
+    ok('the late page is gone and the media server is back to the transports of the callers', await nGone(N));
   }
 
   // somebody leaves
@@ -257,7 +287,7 @@ try {
   await relay.close().catch(() => {}); await engine.close().catch(() => {}); await host.close().catch(() => {});
   fs.rmSync(scratch, { recursive: true, force: true });
 }
-console.log('NOT shown by this run: a real camera or microphone, a second machine or a real network (no loss, no NAT, no TLS), anything about CPU limits (one run, one machine), a removed member being cut off mid-call, a person given only the newest key, a removal in the middle of a key change, a relay operator reading frames, a modified client sending in the clear.');
+console.log('NOT shown by this run: a real camera or microphone, a second machine or a real network (no loss, no NAT, no TLS), anything about CPU limits (one run, one machine), a removed member being cut off mid-call, a removal in the middle of a key change, a layer switch under a key change, a relay operator reading frames, a modified client sending in the clear.');
 done('real-call (' + N + ' people, ' + W + 'x' + H + ')');
 process.exit(process.exitCode || 0);
 
