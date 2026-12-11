@@ -261,6 +261,43 @@ try {
     ok('when that caller is back under the newest epoch the person given only the newest key reads every stream again', wb[0].fps.length === N && Math.min(...wb[0].fps) >= 5, JSON.stringify(wb[0].fps.map((f) => +f.toFixed(1))));
     await J.page.evaluate(() => window.leave());
     ok('the late page is gone and the media server is back to the transports of the callers', await nGone(N));
+
+    // (written for exactly four callers: the stages below name pages 0 to 3)
+    if (N === 4) {
+      // ---- a removal in the middle of a key change. Callers A, B, C and D (pages 0 to 3). D is removed from the constellation: a new epoch is made for A, B and C and the rotation starts,
+      // but only A has the key when a second removal (C) makes a newer epoch for A and B alone, which supersedes it. The removed are not given the newer keys; C is still owed the
+      // first epoch's copy (it was a member when that was made) and takes it late. The relay does not know anybody was removed (the host does not tell it): everybody stays in the call.
+      // What the keys alone then do: the removed read what is sealed under the epochs they hold and nothing under the later ones, the others read everybody (they hold the old
+      // epochs too, so the removed are still READ: this is the limit named in DESIGN.md section 21, not a cut-off).
+      const E4 = E3 + 1, E5 = E4 + 1, K4HEX = crypto.randomBytes(32).toString('hex'), K5HEX = crypto.randomBytes(32).toString('hex');
+      const upTo = (n) => Object.fromEntries([[EPOCH, KEYHEX], [E2, K2HEX], [E3, K3HEX], [E4, K4HEX], [E5, K5HEX]].filter(([e]) => e <= n));
+      const give = (i, current, tableTo) => pages[i].evaluate((o) => window.setKeys(o.e, o.k), { e: current, k: upTo(tableTo) });
+      const seenR0 = await Promise.all(all.map((i) => pages[i].evaluate(() => window.state().consuming.map((c) => c.id).sort().join())));
+      const stageR = async (label, expectOf) => {
+        await sleep(5000);
+        const d0 = await epochDrops(), w = await window6(all, 4), d1 = await epochDrops();
+        const mv = (i) => w[i].fps.filter((f) => f >= 5).length, dd = (i) => w[i].fps.filter((f) => f <= 0.5).length;
+        ok(label + ': each page reads exactly the streams sealed under an epoch it holds', all.every((i) => w[i].fps.length === N - 1 && mv(i) === expectOf(i)[0] && dd(i) === expectOf(i)[1]), JSON.stringify(w.map((x) => x.fps.map((f) => +f.toFixed(1)))));
+        ok('...the pages that cannot read some stream drop its frames for an unknown epoch, the pages that read all drop none', all.every((i) => expectOf(i)[1] > 0 ? d1[i] - d0[i] > 50 : d1[i] - d0[i] <= 5), JSON.stringify([d0, d1]));
+      };
+      const A = 0, B = 1, C = 2, D = 3;
+      // stage 1: D removed, rotation to the first new epoch has reached only A
+      let r = await give(A, E4, E4);
+      ok('the first rotation reaches A (its worker now holds epochs up to the new one and seals under it)', r.current === E4 && r.epochs.length === 4, JSON.stringify(r));
+      await stageR('removal 1 (D), rotation reached A only', (i) => i === A ? [N - 1, 0] : [N - 2, 1]);
+      // stage 2: C removed too; a newer epoch for A and B alone supersedes the first one, which B never took as its current
+      const rA = await give(A, E5, E5), rB = await give(B, E5, E5);
+      ok('the second rotation reaches A and B, B taking both new epochs at once (the first was never its current)', rA.current === E5 && rB.current === E5 && rA.epochs.length === 5 && rB.epochs.length === 5, JSON.stringify([rA.epochs, rB.epochs]));
+      await stageR('removal 2 (C), second rotation reached A and B', (i) => i <= B ? [N - 1, 0] : [N - 3, 2]);
+      // stage 3: C takes the first new epoch late (it is owed that copy) but not the second; D has nothing new
+      const rC = await give(C, E4, E4);
+      ok('C is given the first new epoch late: its worker holds it and seals under it, and holds nothing newer', rC.current === E4 && Math.max(...rC.epochs) === E4, JSON.stringify(rC.epochs));
+      await stageR('the removed C takes the first new epoch late', (i) => i <= B ? [N - 1, 0] : i === C ? [N - 3, 2] : [0, N - 1]);
+      const held = await Promise.all(all.map(async (i) => (await pcounts(pages[i])).epochs));
+      ok('the removed never held a key newer than the one they were given: D holds nothing past the old epochs, C nothing past the first new one', Math.max(...held[D]) === E3 && Math.max(...held[C]) === E4 && Math.max(...held[A]) === E5 && Math.max(...held[B]) === E5, JSON.stringify(held));
+      const seenR1 = await Promise.all(all.map((i) => pages[i].evaluate(() => window.state().consuming.map((c) => c.id).sort().join())));
+      ok('nobody left or restarted: the relay never knew of the removals and every page takes the same streams as before', seenR0.every((x, i) => x === seenR1[i]) && relay.rooms.size === 1 && [...relay.rooms.values()][0].size === N);
+    } else console.log('NOT run: the removal in the middle of a key change is written for four callers (this run has ' + N + ')');
   }
 
   // somebody leaves
@@ -274,7 +311,7 @@ try {
   // the worker is told to forget its keys when the page leaves (the message is ordered before this one, so the answer shows it)
   const wLeft = await pages[gone].evaluate(() => window.workerCounts()), wStay = await pcounts(pages[0]);
   ok('the page that left has had its worker wiped (no space, no epoch, no key)', wLeft && wLeft.space === null && wLeft.current === null && wLeft.epochs.length === 0, JSON.stringify(wLeft && { space: wLeft.space, current: wLeft.current, epochs: wLeft.epochs }));
-  ok('...while a page still in the call holds its key (the same question, a different answer)', wStay.space === SPACE && wStay.current === EPOCH + 2 && wStay.epochs.length === 3 && wStay.epochs.includes(EPOCH) && wStay.epochs.includes(EPOCH + 1) && wStay.epochs.includes(EPOCH + 2), JSON.stringify({ space: wStay.space, current: wStay.current, epochs: wStay.epochs }));
+  ok('...while a page still in the call holds its key (the same question, a different answer)', wStay.space === SPACE && wStay.current === EPOCH + (N === 4 ? 4 : 2) && wStay.epochs.length === (N === 4 ? 5 : 3) && Array.from({ length: N === 4 ? 5 : 3 }, (_, k) => k).every((k) => wStay.epochs.includes(EPOCH + k)), JSON.stringify({ space: wStay.space, current: wStay.current, epochs: wStay.epochs }));
   ok('the media server holds nothing of the one who left', !!gonePeer && er.stats().transports === 2 * (N - 1) && [...er.transports.values()].every((t) => t.peerId !== gonePeer));
 
   // everybody leaves
@@ -287,7 +324,7 @@ try {
   await relay.close().catch(() => {}); await engine.close().catch(() => {}); await host.close().catch(() => {});
   fs.rmSync(scratch, { recursive: true, force: true });
 }
-console.log('NOT shown by this run: a real camera or microphone, a second machine or a real network (no loss, no NAT, no TLS), anything about CPU limits (one run, one machine), a removed member being cut off mid-call, a removal in the middle of a key change, a layer switch under a key change, a relay operator reading frames, a modified client sending in the clear.');
+console.log('NOT shown by this run: a real camera or microphone, a second machine or a real network (no loss, no NAT, no TLS), anything about CPU limits (one run, one machine), a removed member being cut off mid-call, a layer switch under a key change, a person re-added after a removal, a relay operator reading frames, a modified client sending in the clear.');
 done('real-call (' + N + ' people, ' + W + 'x' + H + ')');
 process.exit(process.exitCode || 0);
 
