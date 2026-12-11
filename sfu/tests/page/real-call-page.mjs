@@ -60,6 +60,9 @@ window.consumeRefused = async (producerId) => { try { await call.consume(produce
 window.rawRpc = async (op, args) => { try { return { ok: true, result: await call.rpc(op, args) }; } catch (e) { return { ok: false, status: e.status, error: e.message }; } };
 window.leave = () => call.leave();
 window.workerCounts = () => call.workerCounts();
+// a key change in the middle of the call: hexByEpoch is { epoch: keyHex }; resolves with what the worker now holds, or rejects as the worker refuses
+window.setKeys = (epoch, hexByEpoch) => { const keys = {}; for (const [e, h] of Object.entries(hexByEpoch)) keys[e] = new Uint8Array(h.match(/../g).map((x) => parseInt(x, 16))); return call.setKeys({ epoch, keys }); };
+window.setKeysBad = async () => { try { await call.setKeys({ epoch: 9, keys: { 9: new Uint8Array(5) } }); return 'accepted'; } catch (e) { return 'refused: ' + e.message; } };
 window.tryConsume = async (producerId) => { try { await call.consume(producerId); return 'accepted'; } catch (e) { return 'refused: ' + e.message; } };
 window.producerIds = () => [...call.state.producers.keys()];
 window.log = () => log.slice();
