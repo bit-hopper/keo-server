@@ -14,15 +14,21 @@ async function takeOne(p, spatial) {
   try {
     const r = await call.consume(p.producer, p.kind === 'video' && spatial !== undefined ? { spatialLayer: spatial } : undefined);
     got.set(p.producer, { consumer: r.consumer, kind: p.kind, peer: p.peer, info: r.info });
-    const el = document.createElement(p.kind === 'video' ? 'video' : 'audio'); el.autoplay = true; el.muted = true; el.playsInline = true; if (p.kind === 'video') { el.width = 160; el.height = 90; }
+    const el = document.createElement(p.kind === 'video' ? 'video' : 'audio'); el.autoplay = true; el.muted = p.kind === 'video'; el.playsInline = true; if (p.kind === 'video') { el.width = 160; el.height = 90; }
     el.srcObject = new MediaStream([r.track]); holder.appendChild(el); el.play().catch(() => {});
   } catch (e) { got.delete(p.producer); note('consume failed: ' + e.message); }
 }
 
-// o: { relay, ticket, who, send, w, h, kbps: [low, mid, high], sim, startLayer }
+// o: { relay, ticket, who, send, w, h, kbps: [low, mid, high], sim, startLayer, e2ee: { space, epoch, keyHex } | unencrypted: true | neither (the client must then refuse to send or take media) }
 window.go = async (o) => {
   name = o.who;
-  call = await joinCall({ relay: o.relay, ticket: o.ticket });
+  let e2ee;
+  if (o.e2ee) {
+    const key = new Uint8Array(o.e2ee.keyHex.match(/../g).map((h) => parseInt(h, 16)));
+    e2ee = { worker: new Worker('/frame-worker.js'), space: o.e2ee.space, epoch: o.e2ee.epoch, keys: { [o.e2ee.epoch]: key } };
+    window.__worker = e2ee.worker;
+  }
+  call = await joinCall({ relay: o.relay, ticket: o.ticket, e2ee, unencrypted: o.unencrypted === true });
   call.on('producer-added', (p) => takeOne(p, o.startLayer));
   call.on('producer-removed', (p) => { const g = got.get(p.producer); if (g && g.consumer) { g.consumer.close(); } got.delete(p.producer); note('removed ' + p.producer); });
   call.on('peer-left', (p) => note('left ' + p.peer));
@@ -31,6 +37,7 @@ window.go = async (o) => {
   call.on('lost', (d) => note('lost ' + d.reason));
   call.on('consumer-layers', (d) => note('layers ' + d.consumerId + ' ' + d.spatial));
   for (const p of call.hello.producers) await takeOne(p, o.startLayer);
+  if (o.send && !o.e2ee && o.unencrypted !== true) { try { await call.send({ audio: null }); return { sending: false, refused: false }; } catch (e) { return { sending: false, refused: true, message: e.message }; } }
   if (!o.send) return { sending: false, you: call.hello.you };
   const { w, h, kbps } = o;
   const cv = document.createElement('canvas'); cv.width = w; cv.height = h; holder.appendChild(cv);
@@ -52,15 +59,18 @@ window.setAllLayers = async (spatial) => { for (const [, g] of got) if (g.consum
 window.consumeRefused = async (producerId) => { try { await call.consume(producerId); return 'accepted'; } catch (e) { return e.status + ' ' + e.message; } };
 window.rawRpc = async (op, args) => { try { return { ok: true, result: await call.rpc(op, args) }; } catch (e) { return { ok: false, status: e.status, error: e.message }; } };
 window.leave = () => call.leave();
+window.workerCounts = () => call.workerCounts();
+window.tryConsume = async (producerId) => { try { await call.consume(producerId); return 'accepted'; } catch (e) { return 'refused: ' + e.message; } };
+window.producerIds = () => [...call.state.producers.keys()];
 window.log = () => log.slice();
 window.ended = () => call ? call.ended : null;
 window.state = () => ({ peers: [...call.state.peers.keys()], producers: [...call.state.producers.keys()], consuming: [...got.entries()].filter(([, g]) => g.consumer).map(([id, g]) => ({ id, kind: g.kind, peer: g.peer, type: g.info.type })) });
 window.stats = async () => {
-  const s = await call.stats(), out = { inV: [], inA: 0, outV: [] };
+  const s = await call.stats(), out = { inV: [], inA: [], outV: [] };
   if (s.recv) for (const r of s.recv.values()) {
     // ssrc 1234 is mediasoup's own bandwidth probe stream, not a person's video
     if (r.type === 'inbound-rtp' && r.kind === 'video' && r.ssrc !== 1234) out.inV.push({ ssrc: r.ssrc, bytes: r.bytesReceived, pk: r.packetsReceived, lost: r.packetsLost, dec: r.framesDecoded, w: r.frameWidth, h: r.frameHeight });
-    if (r.type === 'inbound-rtp' && r.kind === 'audio') out.inA++;
+    if (r.type === 'inbound-rtp' && r.kind === 'audio') out.inA.push({ packets: r.packetsReceived, samples: r.totalSamplesReceived, level: r.audioLevel, energy: r.totalAudioEnergy });
   }
   if (s.send) for (const r of s.send.values()) if (r.type === 'outbound-rtp' && r.kind === 'video') out.outV.push({ rid: r.rid || '', bytes: r.bytesSent, frames: r.framesEncoded, w: r.frameWidth, h: r.frameHeight, qlr: r.qualityLimitationReason });
   return out;

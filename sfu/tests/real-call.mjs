@@ -32,15 +32,17 @@ if (!chk.ok) { console.error(chk.error); process.exit(1); }
 fs.mkdirSync(path.join(root, 'scratch'), { recursive: true });
 const scratch = fs.mkdtempSync(path.join(root, 'scratch', 'real-'));
 await build({ entryPoints: [path.join(here, 'page', 'real-call-page.mjs')], bundle: true, format: 'iife', outfile: path.join(scratch, 'page.js'), logLevel: 'error' });
+await build({ entryPoints: [path.join(root, 'client', 'keo-frame-worker.mjs')], bundle: true, format: 'iife', outfile: path.join(scratch, 'frame-worker.js'), logLevel: 'error' });
 
 // ---- the host and the relay
 const secret = crypto.randomBytes(32), hostPort = await freePort(), relayPort = await freePort();
 const engine = await MediasoupEngine.create({ workerBin: chk.path, listenIp: '127.0.0.1', rtcMinPort: 41000, rtcMaxPort: 41999, logLevel: 'warn' });
 const relayLog = [];
-const relay = await createRelay({ host: 'localhost:' + hostPort, secret, engine, maxPeers: Math.max(8, N), port: relayPort, allowUnencryptedMedia: true, log: (l, t) => relayLog.push(l + ' ' + t) });
+const relay = await createRelay({ host: 'localhost:' + hostPort, secret, engine, maxPeers: Math.max(8, N + 2), port: relayPort, allowUnencryptedMedia: true, log: (l, t) => relayLog.push(l + ' ' + t) });
 const host = await start({ dataDir: path.join(scratch, 'host'), dev: true, port: hostPort, relay: { secret, url: relay.url } });
 ok('the host and the relay agree on the host\'s name', host.host === 'localhost:' + hostPort);
 
+const SPACE = 'club@' + host.host, EPOCH = 3, KEYHEX = crypto.randomBytes(32).toString('hex'), WRONGHEX = crypto.randomBytes(32).toString('hex');
 let last = 0; const now = () => (last = Math.max(last + 1, Date.now()));
 const call = async (method, p, body) => { const r = await fetch(host.url + p, { method, body: body === undefined ? undefined : JSON.stringify(body) }); const text = await r.text(); let json = null; try { json = JSON.parse(text); } catch (e) { /* not JSON */ } return { status: r.status, json, text }; };
 const person = async () => { const id = await I.makeIdentity({ time: Date.now() - 2 * HOUR }); return { id, cert: await I.signInCert(id, { aud: host.origin, now: Date.now() - MIN }) }; };
@@ -48,14 +50,14 @@ let cx = null;
 const event = async (who, type, body) => { const m = await I.statement(who.id, who.cert, { aud: host.origin, purpose: cl.EVENT_PURPOSE, cx: type === 'genesis' ? null : cx, type, body }, { time: now() }); const r = await call('POST', '/c/club/events', m); if (r.status === 200 && type === 'genesis') cx = r.json.cx; return r; };
 const ticketFor = async (who) => call('POST', '/c/club/call', await I.statement(who.id, who.cert, { aud: host.origin, purpose: PURPOSE, name: 'club' }, { time: now() }));
 
-const people = []; for (let i = 0; i <= N; i++) people.push(await person());   // the last one is never a member
+const people = []; for (let i = 0; i <= N + 2; i++) people.push(await person());   // the first N are the callers, then one with a wrong key and one that sends in the clear; the last is never a member
 const stranger = people.pop();
-ok('setup: a constellation of ' + N + ' members', (await event(people[0], 'genesis', { name: 'club', host: host.host, policy: { join: 'open' } })).status === 200 && (await Promise.all(people.slice(1).map(async (p) => (await event(p, 'member-join', {})).status))).every((s) => s === 200));
+ok('setup: a constellation of ' + (N + 2) + ' members', (await event(people[0], 'genesis', { name: 'club', host: host.host, policy: { join: 'open' } })).status === 200 && (await Promise.all(people.slice(1).map(async (p) => (await event(p, 'member-join', {})).status))).every((s) => s === 200));
 const strangerTicket = await ticketFor(stranger);
 ok('a person who is not a member is given no ticket by the host (422, with the host words)', strangerTicket.status === 422, strangerTicket.status + ' ' + strangerTicket.text);
 
 // ---- the browsers
-const srv = http.createServer((q, s) => { s.setHeader('content-type', 'text/html'); s.end('<!doctype html><title>call</title>'); });
+const srv = http.createServer((q, s) => { if (q.url === '/frame-worker.js') { s.setHeader('content-type', 'text/javascript'); return s.end(fs.readFileSync(path.join(scratch, 'frame-worker.js'))); } s.setHeader('content-type', 'text/html'); s.end('<!doctype html><title>call</title>'); });
 await new Promise((r) => srv.listen(0, '127.0.0.1', r));
 const pageOrigin = 'http://127.0.0.1:' + srv.address().port;
 const browser = await chromium.launch({ headless: true, channel: 'chromium', args: ['--autoplay-policy=no-user-gesture-required', '--allow-loopback-in-peer-connection', '--disable-features=WebRtcHideLocalIpsWithMdns'] });
@@ -73,7 +75,7 @@ try {
   for (let i = 0; i < N; i++) {
     const t = await ticketFor(people[i]); tickets.push(t.json && t.json.ticket);
     if (i === 0) ok('a member gets a ticket naming this relay', t.status === 200 && t.json.relay === relay.url, t.text);
-    joined.push(await pages[i].evaluate((o) => window.go(o), { relay: relay.url, ticket: t.json.ticket, who: 'p' + i, send: true, w: W, h: H, kbps: KBPS, sim: true }).catch((e) => ({ error: String(e).slice(0, 200) })));
+    joined.push(await pages[i].evaluate((o) => window.go(o), { relay: relay.url, ticket: t.json.ticket, who: 'p' + i, send: true, w: W, h: H, kbps: KBPS, sim: true, e2ee: { space: SPACE, epoch: EPOCH, keyHex: KEYHEX } }).catch((e) => ({ error: String(e).slice(0, 200) })));
   }
   const tJoined = Date.now() - 0;
   ok('every page joined and is sending', joined.every((j) => j && j.sending === true), JSON.stringify(joined.filter((j) => !j || !j.sending)));
@@ -101,10 +103,10 @@ try {
   for (let i = 0; i < N; i++) {
     if (b[i].inV.length !== N - 1) streamsOk = false;
     for (const s of b[i].inV) { const s0 = a[i].inV.find((x) => x.ssrc === s.ssrc) || { bytes: 0, dec: 0 }; fps.push((s.dec - s0.dec) / wall); kbps.push((s.bytes - s0.bytes) * 8 / wall / 1000); }
-    if (b[i].inA !== N - 1) audioOk = false;
+    if (b[i].inA.length !== N - 1) audioOk = false;
     const rids = b[i].outV.filter((l) => l.bytes > 0).map((l) => l.rid).sort().join(); if (rids !== 'r0,r1,r2') layersOk = false;
   }
-  ok('every page receives ' + (N - 1) + ' video streams and ' + (N - 1) + ' audio streams', streamsOk && audioOk, JSON.stringify(b.map((x) => ({ inA: x.inA, inV: x.inV.map((v) => v.ssrc + ':' + v.bytes + ':' + v.dec + ':' + v.w) }))));
+  ok('every page receives ' + (N - 1) + ' video streams and ' + (N - 1) + ' audio streams', streamsOk && audioOk, JSON.stringify(b.map((x) => ({ inA: x.inA.length, inV: x.inV.map((v) => v.ssrc + ':' + v.bytes + ':' + v.dec + ':' + v.w) }))));
   ok('every video stream is moving (at least 5 decoded frames a second, in a ' + SECS + ' s window after ' + WARM + ' s)', fps.length === N * (N - 1) && Math.min(...fps) >= 5, 'min ' + Math.min(...fps).toFixed(1));
   ok('every page really sent three simulcast layers (r0, r1, r2 all sent bytes)', layersOk, JSON.stringify(b.map((x) => x.outV.map((l) => l.rid + ':' + l.bytes + ':' + l.qlr))));
   const sorted = fps.slice().sort((x, y) => x - y), ks = kbps.slice().sort((x, y) => x - y);
@@ -119,11 +121,62 @@ try {
   const high = await until(async () => (await pages[0].evaluate(() => window.stats())).inV.every((s) => s.w && s.w >= W * 0.9), 25000);
   ok('asking for the highest layer again gives the full width', high, (await pages[0].evaluate(() => window.stats())).inV.map((s) => s.w + 'x' + s.h).join(' '));
 
+  // frame encryption: every frame above travelled sealed (the checks above are the same as ever and now hold under it)
+  const bAudio = (await take()).map((x) => x.inA);
+  ok('every audio stream is really decoded and loud (samples decoded, audio level above 0)', bAudio.every((as) => as.length === N - 1 && as.every((a) => a.samples > 0 && a.level > 0)), JSON.stringify(bAudio.map((as) => as.map((a) => a.samples + ':' + (a.level || 0).toFixed(2)))));
+  const wc = await Promise.all(pages.map((p) => p.evaluate(() => window.workerCounts())));
+  ok('every page sealed its own frames and opened everybody else (the worker counts)', wc.every((w) => w.counts.sealed > 0 && w.counts.opened > 0), JSON.stringify(wc.map((w) => w.counts)));
+  ok('...and not one frame of any page was dropped (no bad tag, no missing key, no replay)', wc.every((w) => Object.keys(w.counts.dropped).length === 0), JSON.stringify(wc.map((w) => w.counts.dropped)));
+  console.log('worker counts of page 0 after ' + (WARM + SECS) + ' s or more (one run): ' + JSON.stringify(wc[0].counts));
+
   // what the relay refuses a person who is in the call
   const mineId = joined[0].videoId;
   ok('a person cannot take their own video (404)', /^404/.test(await pages[0].evaluate((id) => window.consumeRefused(id), mineId)));
   ok('a person cannot close somebody else\'s video (404), and it keeps flowing', (await pages[1].evaluate((id) => window.rawRpc('closeProducer', { producerId: id }), mineId)).status === 404 && (await pages[2].evaluate((id) => window.state().producers.includes(id), mineId)));
   ok('a call the relay does not know is 400', (await pages[1].evaluate(() => window.rawRpc('format-disk', {}))).status === 400);
+
+  // ---- frame encryption: what a person gets who does not hold the key, and what happens to a sender that does not seal
+  const extra = async (who, o) => {
+    const page = await (await browser.newContext()).newPage();
+    page.on('pageerror', (e) => pageErrors.push(o.who + ': ' + String(e).slice(0, 200)));
+    await page.goto(pageOrigin); await page.addScriptTag({ path: path.join(scratch, 'page.js') });
+    const t = await ticketFor(who);
+    const r = await page.evaluate((a) => window.go(a), Object.assign({ relay: relay.url, ticket: t.json.ticket }, o)).catch((e) => ({ error: String(e).slice(0, 200) }));
+    return { page, r };
+  };
+  const pstats = (pg) => pg.evaluate(() => window.stats()), pcounts = (pg) => pg.evaluate(() => window.workerCounts());
+  const er0 = [...relay.rooms.values()][0].engineRoom, nGone = async (nPeers) => until(() => er0.stats().transports === 2 * nPeers, 15000);
+  // (1) a member who holds the WRONG key: the relay hands over every stream (it cannot tell), the page can open none
+  const Wr = await extra(people[N], { who: 'wrong', send: false, e2ee: { space: SPACE, epoch: EPOCH, keyHex: WRONGHEX } });
+  ok('a member with the wrong key joins and is given every stream, as the relay cannot tell a key from another', await until(async () => (await Wr.page.evaluate(() => window.state().consuming.length)) === 2 * N, 30000));
+  await sleep(8000);
+  const wst = await pstats(Wr.page), wcn = await pcounts(Wr.page);
+  ok('...the packets of every video stream reach it (' + N + ' streams, each with packets)', wst.inV.length === N && wst.inV.every((v) => v.pk > 50), JSON.stringify(wst.inV.map((v) => v.ssrc + ':' + v.pk)));
+  ok('...and it decodes no frame of any of them (no picture)', wst.inV.every((v) => v.dec === 0), JSON.stringify(wst.inV.map((v) => v.dec)));
+  ok('...hears nothing: no audio sample decoded and a level of 0 on every audio stream', wst.inA.length === N && wst.inA.every((a) => a.packets > 50 && a.samples === 0 && !a.level), JSON.stringify(wst.inA));
+  ok('...its worker opened no frame and dropped them for a bad tag', wcn.counts.opened === 0 && wcn.counts.dropped.tag > 100 && Object.keys(wcn.counts.dropped).every((k) => k === 'tag'), JSON.stringify(wcn.counts));
+  await Wr.page.evaluate(() => window.leave());
+  // (2) a developer-switch client that sends in the clear: keyed pages open none of it, and it decodes none of theirs
+  const Cl = await extra(people[N + 1], { who: 'clear', send: true, unencrypted: true, w: 640, h: 360, kbps: [150, 300, 600], sim: false });
+  ok('a client with the developer switch joins and sends in the clear', Cl.r && Cl.r.sending === true, JSON.stringify(Cl.r));
+  ok('a keyed page takes the audio and video of the clear sender too', await until(async () => (await pages[0].evaluate(() => window.state().consuming.length)) === 2 * (N - 1) + 2, 30000));
+  const dropBefore = (await pcounts(pages[0])).counts.dropped;
+  await sleep(8000);
+  const kst = await pstats(pages[0]), kcn = await pcounts(pages[0]), cst = await pstats(Cl.page);
+  ok('a keyed page decodes the ' + (N - 1) + ' keyed videos and not the one sent in the clear (it has packets and no frames)', kst.inV.length === N && kst.inV.filter((v) => v.dec > 0).length === N - 1 && kst.inV.filter((v) => v.dec === 0 && v.pk > 20).length === 1, JSON.stringify(kst.inV.map((v) => v.ssrc + ':' + v.pk + ':' + v.dec)));
+  ok('...its worker dropped the clear frames (more drops than before it came, none of them for a missing key)', Object.values(kcn.counts.dropped).reduce((a, b) => a + b, 0) > Object.values(dropBefore).reduce((a, b) => a + b, 0) && !kcn.counts.dropped['no key'], JSON.stringify([dropBefore, kcn.counts.dropped]));
+  // NOT asserted: that this client decodes no frame. A VP8 decoder accepts almost any bytes, so the sealed frames it is handed may come out as noise (one stream of four did so in one run, 124 frames,
+  // the other three none); what it draws is not the sender's picture because the payload is ciphertext (the unit tests show no plaintext in a sealed frame), not because the decoder refuses.
+  ok('the client without a key receives the packets of all ' + N + ' keyed videos (the relay forwards what it cannot read)', cst.inV.length === N && cst.inV.every((v) => v.pk > 20), JSON.stringify(cst.inV.map((v) => v.ssrc + ':' + v.pk + ':' + v.dec)));
+  console.log('the client without a key, packets:decoded frames per keyed video (an observation, one run): ' + JSON.stringify(cst.inV.map((v) => v.pk + ':' + v.dec)));
+  await Cl.page.evaluate(() => window.leave());
+  // (3) a client given neither a key nor the developer switch refuses to send or take anything
+  const Nk = await extra(people[N], { who: 'nokey', send: true });
+  const pid = await pages[0].evaluate(() => window.producerIds()[0]);
+  ok('a client with neither a key nor the developer switch refuses to send, in words', Nk.r && Nk.r.refused === true && /no key/.test(Nk.r.message), JSON.stringify(Nk.r));
+  ok('...and refuses to take a stream', /^refused: .*no key/.test(await Nk.page.evaluate((id) => window.tryConsume(id), pid)));
+  await Nk.page.evaluate(() => window.leave());
+  ok('the three extra pages are gone and the media server is back to the transports of the callers', await nGone(N));
 
   // somebody leaves
   const gone = N - 1, goneId = joined[gone].you;
@@ -145,7 +198,7 @@ try {
   await relay.close().catch(() => {}); await engine.close().catch(() => {}); await host.close().catch(() => {});
   fs.rmSync(scratch, { recursive: true, force: true });
 }
-console.log('NOT shown by this run: a real camera or microphone, a second machine or a real network (no loss, no NAT, no TLS), anything about CPU limits (one run, one machine), a removed member being cut off mid-call, frame encryption.');
+console.log('NOT shown by this run: a real camera or microphone, a second machine or a real network (no loss, no NAT, no TLS), anything about CPU limits (one run, one machine), a removed member being cut off mid-call, a key change in the middle of a call, a relay operator reading frames, a modified client sending in the clear.');
 done('real-call (' + N + ' people, ' + W + 'x' + H + ')');
 process.exit(process.exitCode || 0);
 
