@@ -37,6 +37,7 @@ class FakeRoom {
     return { id, kind: p.kind, type: p.layers > 1 ? 'simulcast' : 'simple', rtpParameters: { codecs: [], encodings: [{ ssrc: 1 }] } };
   }
   async resumeConsumer(id) { await this.step('resumeConsumer', [id]); this.consumers.get(id).resumed = true; }
+  async pauseConsumer(id) { await this.step('pauseConsumer', [id]); this.consumers.get(id).resumed = false; }
   async setLayers(id, spatial, temporal) { await this.step('setLayers', [id, spatial, temporal]); this.consumers.get(id).layers = { spatial, temporal }; }
   async closeConsumer(id) { await this.step('closeConsumer', [id]); this.consumers.delete(id); }
   async closePeer(peerId) {

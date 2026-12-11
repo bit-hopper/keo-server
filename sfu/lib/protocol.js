@@ -9,11 +9,13 @@
 //   produce { transportId, kind: 'audio' | 'video', rtpParameters }                  -> { id, layers }
 //   closeProducer { producerId }                                                     -> {}
 //   consume { transportId, producerId, rtpCapabilities, spatialLayer? }              -> { id, producerId, kind, type, rtpParameters, layers }   (starts paused)
-//   resumeConsumer { consumerId }                                                    -> {}
+//   resumeConsumer { consumerId }                                                    -> {}   (409 when that many of that kind already flow to you: hello.room.lastN says how many)
+//   pauseConsumer { consumerId }                                                     -> {}   (gives the slot back)
 //   setLayers { consumerId, spatialLayer, temporalLayer? }                           -> {}
 //   closeConsumer { consumerId }                                                     -> {}
 //   leave {}                                                                         -> {}
-// THE EVENTS (GET /v1/events, server-sent events, the ticket as the bearer): hello, peer-joined, peer-left, producer-added, producer-removed, consumer-layers, closed.
+// THE EVENTS (GET /v1/events, server-sent events, the ticket as the bearer): hello, peer-joined, peer-left, producer-added, producer-removed, consumer-layers, speakers, closed.
+//   speakers { peers: [peer id] }: who is speaking now, newest first; sent when the list changes (hello carries the first one as `speakers`), to everybody including the speakers.
 // Each event's data is a JSON object with `n`, a number that rises by one for each event of that connection (hello is 0): a client that sees a gap knows it missed one.
 const ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 const isObj = (x) => x !== null && typeof x === 'object' && !Array.isArray(x);
@@ -43,6 +45,7 @@ const VALIDATORS = {
   closeProducer: (a) => keys(a, ['producerId']) && isId(a.producerId),
   consume: (a) => keys(a, ['transportId', 'producerId', 'rtpCapabilities'], ['spatialLayer']) && isId(a.transportId) && isId(a.producerId) && isObj(a.rtpCapabilities) && (a.spatialLayer === undefined || isLayer(a.spatialLayer)),
   resumeConsumer: (a) => keys(a, ['consumerId']) && isId(a.consumerId),
+  pauseConsumer: (a) => keys(a, ['consumerId']) && isId(a.consumerId),
   setLayers: (a) => keys(a, ['consumerId', 'spatialLayer'], ['temporalLayer']) && isId(a.consumerId) && isLayer(a.spatialLayer) && (a.temporalLayer === undefined || isLayer(a.temporalLayer)),
   closeConsumer: (a) => keys(a, ['consumerId']) && isId(a.consumerId),
   leave: (a) => keys(a, [])

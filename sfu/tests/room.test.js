@@ -187,6 +187,141 @@ const status = async (p) => { try { await p; return 200; } catch (e) { return e 
     ok('the last person leaving tells the owner of the room once (so it can be closed)', emptied === before + 1 && r3.closing);
     ok('...and nobody can join a room that is closing (503)', await status((async () => person(r3, 'did:j'))()) === 503); }
 
+  // ---- last-N: how many streams may flow to one person at once
+  { const clock = { now: 1000, timers: [] };
+    const setTimer = (f, ms) => { const h = { f, at: clock.now + ms, off: false }; clock.timers.push(h); return h; }, clearTimer = (h) => { h.off = true; };
+    const advance = (ms) => { clock.now += ms; for (const h of clock.timers.slice().sort((x, y) => x.at - y.at)) if (!h.off && h.at <= clock.now) { h.off = true; h.f(); } };
+    const r = await mk({ id: 'cx-ln', maxPeers: 6, lastN: { audio: 1, video: 2 }, speakers: { max: 2, holdMs: 1000 }, now: () => clock.now, setTimer, clearTimer, onEmpty: () => {} });
+    const eng = r.engineRoom, resumes = () => eng.calls.filter((x) => x[0] === 'resumeConsumer').length;
+    const v = await ready(r, person(r, 'did:viewer'));
+    const senders = [];
+    for (const n of ['s1', 's2', 's3']) { const s = await ready(r, person(r, 'did:' + n)); s.audio = (await r.rpc(s.peer, 'produce', { transportId: s.send, kind: 'audio', rtpParameters: { encodings: [{}] } })).id; s.video = (await r.rpc(s.peer, 'produce', { transportId: s.send, kind: 'video', rtpParameters: { encodings: [{}] } })).id; senders.push(s); }
+    const [s1, s2, s3] = senders;
+    const take = async (pid) => (await r.rpc(v.peer, 'consume', { transportId: v.recv, producerId: pid, rtpCapabilities: caps })).id;
+    const ca = [], cv = [];
+    for (const s of senders) { ca.push(await take(s.audio)); cv.push(await take(s.video)); }
+    ok('the hello says how many of each kind may flow at once, and who is speaking', (() => { const h = r.hello(v.peer); return h.room.lastN.audio === 1 && h.room.lastN.video === 2 && Array.isArray(h.speakers) && h.speakers.length === 0; })());
+    ok('a room made with no limits given has the defaults: video 4, audio 3', (() => { const d = new Room({ id: 'x', engineRoom: null, maxPeers: 2 }); return d.lastN.video === 4 && d.lastN.audio === 3; })());
+    ok('consumers start paused: six taken, none flowing, and the person has no slot used', cv.length + ca.length === 6 && ![...eng.consumers.values()].some((c) => c.resumed) && v.peer.flowing.size === 0);
+
+    await r.rpc(v.peer, 'resumeConsumer', { consumerId: cv[0] }); await r.rpc(v.peer, 'resumeConsumer', { consumerId: cv[1] });
+    const n0 = resumes();
+    ok('video may flow up to the limit', eng.consumers.get(cv[0]).resumed && eng.consumers.get(cv[1]).resumed);
+    let e3 = null; try { await r.rpc(v.peer, 'resumeConsumer', { consumerId: cv[2] }); } catch (e) { e3 = e; }
+    ok('one more is refused (409) in words that name the kind and the number, and the media server was not asked', e3 instanceof RpcError && e3.status === 409 && /video/.test(e3.message) && /\b2\b/.test(e3.message) && resumes() === n0 && !eng.consumers.get(cv[2]).resumed);
+    ok('...and the refused one holds no slot', !v.peer.flowing.has(cv[2]) && v.peer.flowing.size === 2);
+    await r.rpc(v.peer, 'resumeConsumer', { consumerId: cv[0] });
+    ok('resuming one that already flows is answered and counted once (the media server is not asked again)', resumes() === n0 && v.peer.flowing.size === 2);
+    await r.rpc(v.peer, 'resumeConsumer', { consumerId: ca[0] });
+    ok('audio is counted apart from video: one audio flows beside two video', eng.consumers.get(ca[0]).resumed && v.peer.flowing.size === 3);
+    let ea = null; try { await r.rpc(v.peer, 'resumeConsumer', { consumerId: ca[1] }); } catch (e) { ea = e; }
+    ok('...and a second audio is refused (409) in words that name audio', ea instanceof RpcError && ea.status === 409 && /audio/.test(ea.message) && !/video/.test(ea.message));
+
+    // pausing gives the slot back
+    await r.rpc(v.peer, 'pauseConsumer', { consumerId: cv[0] });
+    ok('pausing stops it at the media server and gives the slot back', !eng.consumers.get(cv[0]).resumed && !v.peer.flowing.has(cv[0]) && v.peer.flowing.size === 2);
+    await r.rpc(v.peer, 'resumeConsumer', { consumerId: cv[2] });
+    ok('...so another may take it', eng.consumers.get(cv[2]).resumed && v.peer.flowing.size === 3);
+    await r.rpc(v.peer, 'pauseConsumer', { consumerId: cv[0] });
+    ok('pausing one that is already paused is fine and changes nothing', v.peer.flowing.size === 3);
+    ok('somebody else\'s consumer cannot be paused (404, the same words as for one that does not exist)', await status(r.rpc(s1.peer, 'pauseConsumer', { consumerId: cv[1] })) === 404 && await status(r.rpc(v.peer, 'pauseConsumer', { consumerId: 'nope' })) === 404 && v.peer.flowing.has(cv[1]));
+
+    // a failing media server never leaves the count wrong in the person's favour
+    eng.fail.pauseConsumer = new Error('could not pause');
+    const stp = await status(r.rpc(v.peer, 'pauseConsumer', { consumerId: cv[1] }));
+    delete eng.fail.pauseConsumer;
+    ok('a pause the media server could not do keeps the slot (the stream may still be flowing)', String(stp).indexOf('threw:') === 0 && v.peer.flowing.has(cv[1]) && await status(r.rpc(v.peer, 'resumeConsumer', { consumerId: cv[0] })) === 409);
+    eng.fail.resumeConsumer = new Error('could not resume');
+    await r.rpc(v.peer, 'pauseConsumer', { consumerId: cv[1] });
+    const str = await status(r.rpc(v.peer, 'resumeConsumer', { consumerId: cv[1] }));
+    delete eng.fail.resumeConsumer;
+    ok('a resume the media server could not do takes no slot', String(str).indexOf('threw:') === 0 && !v.peer.flowing.has(cv[1]) && v.peer.flowing.size === 2);
+    { // two resumes sent together past the limit: the first wins, the second is refused
+      const x = r.rpc(v.peer, 'resumeConsumer', { consumerId: cv[0] }), y = r.rpc(v.peer, 'resumeConsumer', { consumerId: cv[1] });
+      const rs = await Promise.all([status(x), status(y)]);
+      ok('two resumes sent together when one slot is left: one succeeds and one is refused (409)', rs.slice().sort().join() === '200,409' && v.peer.flowing.size === 3, rs.join()); }
+
+    // closing, and a sender who goes, give slots back
+    const live = [...v.peer.flowing].find((id) => v.peer.kinds.get(id) === 'video');
+    await r.rpc(v.peer, 'closeConsumer', { consumerId: live });
+    ok('closing a consumer gives its slot back and forgets its kind', !v.peer.flowing.has(live) && !v.peer.kinds.has(live));
+    const still = [...v.peer.flowing].find((id) => v.peer.kinds.get(id) === 'video');
+    const owner = senders.find((s) => eng.consumers.get(still).producerId === s.video);
+    await r.rpc(owner.peer, 'closeProducer', { producerId: owner.video });
+    ok('a sender closing their video gives the slot back of whoever was taking it (the media server said the consumer closed)', !v.peer.flowing.has(still) && !v.peer.kinds.has(still) && !v.peer.consumers.has(still));
+
+    // ---- speakers
+    const told = (p) => p.log.filter((x) => x[0] === 'speakers').map((x) => x[1].peers);
+    const idOf = (s) => s.peer.id;
+    r.engineRoom.emit({ type: 'levels', volumes: [{ producerId: s2.audio, volume: -30 }] });
+    ok('a loud audio producer is told to everybody, speakers included, as the peer\'s id', told(v).slice(-1)[0].join() === idOf(s2) && told(s1).slice(-1)[0].join() === idOf(s2) && told(s2).slice(-1)[0].join() === idOf(s2));
+    ok('...and a person who joins now is told in the hello', (() => { const late = person(r, 'did:late'); const h = r.hello(late.peer).speakers.join() === idOf(s2); void late; return h; })());
+    const nTold = told(v).length;
+    r.engineRoom.emit({ type: 'levels', volumes: [{ producerId: s2.audio, volume: -28 }] });
+    ok('the same report again tells nobody anything', told(v).length === nTold);
+    const liveVideo = senders.find((s) => s !== s2 && r.producers.has(s.video));
+    r.engineRoom.emit({ type: 'levels', volumes: [{ producerId: liveVideo.video, volume: -20 }, { producerId: s2.video, volume: -20 }, { producerId: 'nobody', volume: -20 }, { producerId: liveVideo.video }] });
+    ok('a video producer (of somebody not speaking), one that does not exist and a report with no producer are ignored', told(v).length === nTold && r.speakers.list().join() === idOf(s2));
+    r.engineRoom.emit({ type: 'levels', volumes: 'not a list' }); r.engineRoom.emit({ type: 'levels' }); r.engineRoom.emit({ type: 'levels', volumes: [null, 7] });
+    ok('a levels event that is not a list of reports is ignored', told(v).length === nTold);
+    advance(200); r.engineRoom.emit({ type: 'levels', volumes: [{ producerId: s3.audio, volume: -25 }] });
+    ok('a second speaker goes to the front', told(v).slice(-1)[0].join() === idOf(s3) + ',' + idOf(s2));
+    advance(200); r.engineRoom.emit({ type: 'levels', volumes: [{ producerId: s1.audio, volume: -25 }] });
+    ok('with more speakers than the list holds, the one loud longest ago drops out', told(v).slice(-1)[0].join() === idOf(s1) + ',' + idOf(s3));
+
+    // being quiet: nothing more is reported, so the room's own timer must end the turns
+    advance(500);
+    ok('nobody\'s turn ends while the hold lasts (nothing is reported, and nothing needs to be)', r.speakers.list().length === 2);
+    advance(302);
+    ok('...the one quiet longest stops counting when the hold has run out, by the timer, with nobody reporting anything', told(v).slice(-1)[0].join() === idOf(s1) && r.speakers.list().join() === idOf(s1), JSON.stringify(told(v).slice(-1)));
+    advance(300);
+    ok('...and the other a little after, and the person is told the list is empty', told(v).slice(-1)[0].length === 0 && r.speakers.list().length === 0);
+    const nQuiet = told(v).length; advance(10000);
+    ok('...and then nothing more is sent', told(v).length === nQuiet && clock.timers.filter((h) => !h.off).length === 0);
+
+    // a speaker who goes
+    r.engineRoom.emit({ type: 'levels', volumes: [{ producerId: s1.audio, volume: -25 }, { producerId: s2.audio, volume: -30 }] });
+    ok('two reported together: the first (loudest) leads', told(v).slice(-1)[0].join() === idOf(s1) + ',' + idOf(s2));
+    await r.rpc(s1.peer, 'closeProducer', { producerId: s1.audio });
+    ok('a speaker who stops sending audio is taken off the list at once', told(v).slice(-1)[0].join() === idOf(s2));
+    const withVideo = senders.find((s) => s !== s2 && r.producers.has(s.video)), nSpk = told(v).length;
+    await r.rpc(withVideo.peer, 'closeProducer', { producerId: withVideo.video });
+    ok('...a person closing their VIDEO is not a change to who speaks', told(v).length === nSpk && told(v).slice(-1)[0].join() === idOf(s2));
+    await r.leave(s2.peer, 'left');
+    ok('a speaker who leaves the call is taken off the list and the others are told before they are told the person left', (() => { const types = v.types(); const i = types.lastIndexOf('speakers'); return told(v).slice(-1)[0].length === 0 && types.slice(i).indexOf('peer-left') > 0; })());
+    r.engineRoom.emit({ type: 'levels', volumes: [{ producerId: s2.audio, volume: -20 }] });
+    ok('a report naming the producer of somebody who left is ignored', r.speakers.list().length === 0);
+
+    // ending: nothing is left to fire
+    r.engineRoom.emit({ type: 'levels', volumes: [{ producerId: s3.audio, volume: -25 }] });
+    ok('(a timer is waiting for the speaker\'s turn to end)', clock.timers.some((h) => !h.off));
+    await r.close('relay-stopping');
+    ok('closing the room cancels the timer, and a report after that is ignored', clock.timers.every((h) => h.off) && (() => { const n = told(v).length; r.engineRoom.emit({ type: 'levels', volumes: [{ producerId: s3.audio, volume: -25 }] }); return told(v).length === n && clock.timers.every((h) => h.off); })());
+  }
+
+  // ---- a sender goes while a person is still asking about the stream they were taking
+  { const rg = await mk({ id: 'cx-gone', maxPeers: 4, lastN: { audio: 1, video: 1 }, onEmpty: () => {} });
+    const vw = await ready(rg, person(rg, 'did:vw')), sd = await ready(rg, person(rg, 'did:sd'));
+    const pv = (await rg.rpc(sd.peer, 'produce', { transportId: sd.send, kind: 'video', rtpParameters: { encodings: [{}, {}, {}] } })).id;
+    const cid = (await rg.rpc(vw.peer, 'consume', { transportId: vw.recv, producerId: pv, rtpCapabilities: caps })).id;
+    const eng = rg.engineRoom, calls = () => eng.calls.length;
+    // the room has dropped the producer (their producer closed) but the media server's "consumer closed" has not arrived yet
+    rg.producers.delete(pv);
+    const n = calls();
+    const sts = [await status(rg.rpc(vw.peer, 'resumeConsumer', { consumerId: cid })), await status(rg.rpc(vw.peer, 'pauseConsumer', { consumerId: cid })), await status(rg.rpc(vw.peer, 'setLayers', { consumerId: cid, spatialLayer: 1 }))];
+    ok('resume, pause and setLayers about a stream whose sender has gone are 404 ("not there"), and the media server is not asked', sts.join() === '404,404,404' && calls() === n, sts.join());
+    ok('...closing it is still allowed', await status(rg.rpc(vw.peer, 'closeConsumer', { consumerId: cid })) === 200 && !vw.peer.consumers.has(cid));
+    // the sender goes while the media server is being asked: it fails on a consumer that no longer exists
+    const pv2 = (await rg.rpc(sd.peer, 'produce', { transportId: sd.send, kind: 'audio', rtpParameters: { encodings: [{}] } })).id;
+    const cid2 = (await rg.rpc(vw.peer, 'consume', { transportId: vw.recv, producerId: pv2, rtpCapabilities: caps })).id;
+    let release; eng.gate.setLayers = new Promise((r2) => { release = r2; }); eng.fail.setLayers = new Error('Channel request handler with ID x not found');
+    const pending = status(rg.rpc(vw.peer, 'setLayers', { consumerId: cid2, spatialLayer: 1 }));
+    await tick(); rg.producers.delete(pv2); release(); delete eng.gate.setLayers;
+    const st = await pending; delete eng.fail.setLayers;
+    ok('a media-server failure on a stream whose sender went meanwhile is 404, not a fault of the media server (no 500, nothing to log)', st === 404, String(st));
+    await rg.close('done');
+  }
+
   // ---- everything the fake held for the main room is gone once everyone has left
   for (const p of [...room.peers.values()]) await room.leave(p, 'left');
   ok('when everybody has left the media server holds nothing', JSON.stringify(room.engineRoom.stats()) === '{"transports":0,"producers":0,"consumers":0}', JSON.stringify(room.engineRoom.stats()));

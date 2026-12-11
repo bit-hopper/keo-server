@@ -18,7 +18,8 @@ const CORS = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers
 const NO_E2EE = 'This relay does not yet protect the media end to end: the people running it can see every call. It will only start when told so in words (allowUnencryptedMedia / --allow-unencrypted-media). That switch is for developers; nobody else should be given calls through this relay.';
 
 // cfg: { host (the keo host whose tickets are taken), secret (bytes), engine, maxPeers (8), maxRooms (16), port (0), bind ('127.0.0.1'), now, log (level, text),
-//        heartbeatMs (15000), maxBuffer (bytes a slow reader may be behind by, 256 KB), allowUnencryptedMedia }
+//        heartbeatMs (15000), maxBuffer (bytes a slow reader may be behind by, 256 KB), allowUnencryptedMedia,
+//        lastN ({ audio: 3, video: 4 }: the most of each kind that flows to one person at once), speakers ({ max: 3, holdMs: 2000 }: who is told as speaking) }
 async function createRelay(cfg) {
   if (cfg.allowUnencryptedMedia !== true) throw new Error(NO_E2EE);
   if (!cfg.engine || typeof cfg.host !== 'string' || !cfg.host) throw new Error('A relay needs a media engine and the host name its tickets are for.');
@@ -37,7 +38,7 @@ async function createRelay(cfg) {
       if (opening.has(t.cx)) { const r = await opening.get(t.cx); if (!r.closing) return r; continue; }
       if (rooms.size + opening.size >= maxRooms) throw new RpcError(503, 'The relay has as many calls as it will take.');
       const p = (async () => {
-        const room = new Room({ id: t.cx, name: t.name, host: t.host, engineRoom: null, maxPeers, log,
+        const room = new Room({ id: t.cx, name: t.name, host: t.host, engineRoom: null, maxPeers, log, lastN: cfg.lastN, speakers: cfg.speakers, now,
           onEmpty: (r) => { if (rooms.get(r.id) === r) rooms.delete(r.id); r.close('empty').catch((e) => log('error', 'closing an empty room: ' + (e && e.message))); } });
         room.engineRoom = await cfg.engine.createRoom(t.cx, (ev) => room.engineEvent(ev));
         rooms.set(t.cx, room);

@@ -1,5 +1,6 @@
 // A real call: a REAL keo-server host (its own code, a scratch database), a REAL keo-sfu relay with the REAL media worker, and N headless browsers on real WebRTC over loopback.
 //   node tests/real-call.mjs [--n 4] [--w 1280] [--h 720] [--kbps 300,900,2400] [--warm 8] [--secs 6]
+// Every page takes everybody (the old way, not call.follow), so the relay is started with last-N limits too high to matter: last-N has its own test, tests/real-lastn.mjs.
 // Needs the keo-server folder this package sits in (KEO_SERVER_REPO, default ..), a folder holding node_modules/playwright-core (KEO_PLAYWRIGHT_DIR, default ../../keowebputer, the extension repository next to keo-server),
 // the media worker fetched (npm run fetch-worker), and `node_modules` installed here. Headless. It checks that calls WORK and what they do to each other; it is not a capacity
 // measurement (loopback, one machine, a drawn camera). What it does not show is written at the end of the output.
@@ -38,7 +39,7 @@ await build({ entryPoints: [path.join(root, 'client', 'keo-frame-worker.mjs')], 
 const secret = crypto.randomBytes(32), hostPort = await freePort(), relayPort = await freePort();
 const engine = await MediasoupEngine.create({ workerBin: chk.path, listenIp: '127.0.0.1', rtcMinPort: 41000, rtcMaxPort: 41999, logLevel: 'warn' });
 const relayLog = [];
-const relay = await createRelay({ host: 'localhost:' + hostPort, secret, engine, maxPeers: Math.max(8, N + 2), port: relayPort, allowUnencryptedMedia: true, log: (l, t) => relayLog.push(l + ' ' + t) });
+const relay = await createRelay({ host: 'localhost:' + hostPort, secret, engine, maxPeers: Math.max(8, N + 2), lastN: { audio: 50, video: 50 }, port: relayPort, allowUnencryptedMedia: true, log: (l, t) => relayLog.push(l + ' ' + t) });
 const host = await start({ dataDir: path.join(scratch, 'host'), dev: true, port: hostPort, relay: { secret, url: relay.url } });
 ok('the host and the relay agree on the host\'s name', host.host === 'localhost:' + hostPort);
 

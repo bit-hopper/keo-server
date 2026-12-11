@@ -3,8 +3,8 @@
 // at once): same encoders and RTP path as a real camera, not a real camera.
 import { joinCall } from '../../client/keo-sfu-client.mjs';
 
-let call = null, name = '';
-const log = [], mine = new Map(), got = new Map();   // got: producerId -> { consumer, kind, peer }
+let call = null, name = '', fol = null, gainNode = null;
+const log = [], mine = new Map(), got = new Map(), shownProducers = new Set();   // got: producerId -> { consumer, kind, peer }
 const holder = document.createElement('div'); document.body.appendChild(holder);
 const note = (s) => log.push(s);
 
@@ -19,7 +19,14 @@ async function takeOne(p, spatial) {
   } catch (e) { got.delete(p.producer); note('consume failed: ' + e.message); }
 }
 
-// o: { relay, ticket, who, send, w, h, kbps: [low, mid, high], sim, startLayer, e2ee: { space, epoch, keyHex } | unencrypted: true | neither (the client must then refuse to send or take media) }
+// o: { relay, ticket, who, send, w, h, kbps: [low, mid, high], sim, startLayer, e2ee: { space, epoch, keyHex } | unencrypted: true | neither (the client must then refuse to send or take media),
+//      follow: undefined (take everything the old way) | an options object for call.follow() (take what the last-N rules say), speaking: false makes the tone silent until setSpeaking(true) }
+// An element is made for every stream the first time it flows, so the browser decodes it.
+function show(e) {
+  if (e.shown) return; e.shown = true;
+  const el = document.createElement(e.kind === 'video' ? 'video' : 'audio'); el.autoplay = true; el.muted = e.kind === 'video'; el.playsInline = true; if (e.kind === 'video') { el.width = 160; el.height = 90; }
+  el.srcObject = new MediaStream([e.track]); holder.appendChild(el); el.play().catch(() => {});
+}
 window.go = async (o) => {
   name = o.who;
   let e2ee;
@@ -29,14 +36,20 @@ window.go = async (o) => {
     window.__worker = e2ee.worker;
   }
   call = await joinCall({ relay: o.relay, ticket: o.ticket, e2ee, unencrypted: o.unencrypted === true });
+  if (o.follow) {
+    fol = call.follow(o.follow);
+    fol.on('flow', (d) => { note('flow ' + d.kind + ' ' + d.peer + ' ' + d.flowing); const e = { kind: d.kind, track: d.track, shown: false, producer: d.producer }; if (d.flowing && !shownProducers.has(d.producer)) { shownProducers.add(d.producer); show(e); } });
+    fol.on('error', (d) => note('follow error ' + JSON.stringify(d)));
+  } else {
   call.on('producer-added', (p) => takeOne(p, o.startLayer));
   call.on('producer-removed', (p) => { const g = got.get(p.producer); if (g && g.consumer) { g.consumer.close(); } got.delete(p.producer); note('removed ' + p.producer); });
+  }
   call.on('peer-left', (p) => note('left ' + p.peer));
   call.on('peer-joined', (p) => note('joined ' + p.peer));
   call.on('closed', (d) => note('closed ' + d.reason));
   call.on('lost', (d) => note('lost ' + d.reason));
   call.on('consumer-layers', (d) => note('layers ' + d.consumerId + ' ' + d.spatial));
-  for (const p of call.hello.producers) await takeOne(p, o.startLayer);
+  if (!o.follow) for (const p of call.hello.producers) await takeOne(p, o.startLayer);
   if (o.send && !o.e2ee && o.unencrypted !== true) { try { await call.send({ audio: null }); return { sending: false, refused: false }; } catch (e) { return { sending: false, refused: true, message: e.message }; } }
   if (!o.send) return { sending: false, you: call.hello.you };
   const { w, h, kbps } = o;
@@ -46,7 +59,7 @@ window.go = async (o) => {
     for (let i = 0; i < 12; i++) { g.fillStyle = `hsl(${(i * 30 + t * 3) % 360},80%,60%)`; g.beginPath(); g.arc((i * 97 + t * (2 + i)) % w, (i * 53 + t * (1 + i / 2)) % h, 20 + i * 3, 0, 7); g.fill(); }
     for (let i = 0; i < 300; i++) { g.fillStyle = `rgba(${Math.random() * 255 | 0},${Math.random() * 255 | 0},${Math.random() * 255 | 0},0.5)`; g.fillRect(Math.random() * w, Math.random() * h, 3, 3); } };
   setInterval(draw, 1000 / 30); draw();
-  const ac = new AudioContext(); const osc = ac.createOscillator(); const dest = ac.createMediaStreamDestination(); osc.connect(dest); osc.start(); await ac.resume();
+  const ac = new AudioContext(); const osc = ac.createOscillator(); const dest = ac.createMediaStreamDestination(); gainNode = ac.createGain(); gainNode.gain.value = o.speaking === false ? 0 : 1; osc.connect(gainNode); gainNode.connect(dest); osc.start(); await ac.resume();
   const vt = cv.captureStream(30).getVideoTracks()[0], at = dest.stream.getAudioTracks()[0];
   const simulcast = o.sim
     ? [{ rid: 'r0', scaleResolutionDownBy: 4, maxBitrate: kbps[0] * 1000 }, { rid: 'r1', scaleResolutionDownBy: 2, maxBitrate: kbps[1] * 1000 }, { rid: 'r2', scaleResolutionDownBy: 1, maxBitrate: kbps[2] * 1000 }]
@@ -55,6 +68,20 @@ window.go = async (o) => {
   return { sending: true, you: call.hello.you, videoId: out.video.id, audioId: out.audio.id };
 };
 
+window.setSpeaking = (on) => { gainNode.gain.value = on ? 1 : 0; };
+window.peerId = () => call.hello.peer;
+window.speakersSeen = () => call.state.speakers.slice();
+window.pin = (peer) => fol.pin(peer);
+// what the controller holds now, and what each stream has received so far (per consumer, so a test can tell whose picture is whose)
+window.followState = async () => {
+  const out = [];
+  for (const e of fol.entries()) {
+    const rep = await e.consumer.getStats(); let r = null;
+    for (const x of rep.values()) if (x.type === 'inbound-rtp') r = x;
+    out.push({ peer: e.peer, kind: e.kind, flowing: e.flowing, layer: e.layer, consumer: e.consumer.id, producer: e.producer, bytes: r ? r.bytesReceived : 0, packets: r ? r.packetsReceived : 0, dec: r && r.framesDecoded || 0, w: r && r.frameWidth || 0, samples: r && r.totalSamplesReceived || 0, level: r && r.audioLevel || 0 });
+  }
+  return out;
+};
 window.setAllLayers = async (spatial) => { for (const [, g] of got) if (g.consumer && g.kind === 'video') await call.setLayers(g.consumer.id, spatial); };
 window.consumeRefused = async (producerId) => { try { await call.consume(producerId); return 'accepted'; } catch (e) { return e.status + ' ' + e.message; } };
 window.rawRpc = async (op, args) => { try { return { ok: true, result: await call.rpc(op, args) }; } catch (e) { return { ok: false, status: e.status, error: e.message }; } };

@@ -14,7 +14,8 @@ const MAX_LAYERS = 3;
 
 class MediasoupEngine {
   // o: { workerBin (a path already checked by worker-bin.js), listenIp, announceIp (what a browser is told to send to; null = the listen address),
-  //      rtcMinPort, rtcMaxPort, maxIncomingBitrate (bit/s per sender, default 6 Mb/s), initialOutgoingBitrate, logLevel, onDied (fn(error)) }
+  //      rtcMinPort, rtcMaxPort, maxIncomingBitrate (bit/s per sender, default 6 Mb/s), initialOutgoingBitrate, logLevel, onDied (fn(error)),
+  //      speakerIntervalMs (how often loud audio is looked for, default 500), speakerThresholdDb (quieter than this is not speech, default -60) }
   static async create(o) {
     const worker = await mediasoup.createWorker({ logLevel: o.logLevel || 'warn', rtcMinPort: o.rtcMinPort, rtcMaxPort: o.rtcMaxPort, workerBin: o.workerBin });
     return new MediasoupEngine(worker, o);
@@ -28,6 +29,7 @@ class MediasoupEngine {
     if (this.closed) throw new Error('The media worker is gone.');
     const router = await this.worker.createRouter({ mediaCodecs: MEDIA_CODECS });
     const room = new MediasoupRoom(router, this.o, onEvent, () => this.rooms.delete(room));
+    try { await room.watchSpeakers(); } catch (e) { router.close(); throw e; }
     this.rooms.add(room);
     return room;
   }
@@ -47,6 +49,12 @@ class MediasoupRoom {
     this.closed = false;
   }
   get rtpCapabilities() { return this.router.rtpCapabilities; }
+  // Loud audio is found by the media server itself from the level each sender puts in the RTP header (which frame encryption leaves in the clear), so this works on sealed
+  // audio and reads nothing of it. The top few that were loud come as 'levels'; "nobody was" is not passed on (the room ends a turn by its own timer).
+  async watchSpeakers() {
+    this.levels = await this.router.createAudioLevelObserver({ maxEntries: 3, threshold: this.o.speakerThresholdDb === undefined ? -60 : this.o.speakerThresholdDb, interval: this.o.speakerIntervalMs || 500 });
+    this.levels.on('volumes', (vs) => this.onEvent({ type: 'levels', volumes: vs.map((v) => ({ producerId: v.producer.id, volume: v.volume })) }));
+  }
   stats() { return { transports: this.transports.size, producers: this.producers.size, consumers: this.consumers.size }; }
 
   async createTransport(peerId, direction) {
@@ -75,6 +83,7 @@ class MediasoupRoom {
     const layers = enc.length;
     this.producers.set(p.id, { p, peerId: x.peerId, layers });
     p.observer.on('close', () => this.producers.delete(p.id));
+    if (kind === 'audio' && this.levels) await this.levels.addProducer({ producerId: p.id });
     p.on('transportclose', () => this.onEvent({ type: 'producer-closed', peerId: x.peerId, producerId: p.id }));
     return { id: p.id, layers };
   }
@@ -95,6 +104,7 @@ class MediasoupRoom {
   }
   cs(id) { const x = this.consumers.get(id); if (!x) throw new RpcError(404, 'That is not yours or does not exist.'); return x.c; }
   async resumeConsumer(id) { await this.cs(id).resume(); }
+  async pauseConsumer(id) { await this.cs(id).pause(); }
   async setLayers(id, spatial, temporal) {
     const c = this.cs(id);
     if (c.type === 'simple') throw new RpcError(409, 'That sender sends one layer.');

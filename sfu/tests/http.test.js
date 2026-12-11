@@ -57,7 +57,7 @@ const ticketFor = (n, did, o) => makeTicket(secret, Object.assign({ host: HOST, 
   ok('...a relay with no engine or no host name is refused', !!threw);
 
   const engine = new FakeEngine(); let logged = [];
-  const relay = await createRelay({ host: HOST, secret, engine, allowUnencryptedMedia: true, maxPeers: 3, maxRooms: 2, heartbeatMs: 0, maxBuffer: 64 * 1024, log: (l, t) => logged.push([l, t]) });
+  const relay = await createRelay({ host: HOST, secret, engine, allowUnencryptedMedia: true, maxPeers: 3, maxRooms: 2, lastN: { audio: 2, video: 1 }, speakers: { holdMs: 150 }, heartbeatMs: 0, maxBuffer: 64 * 1024, log: (l, t) => logged.push([l, t]) });
   const P = relay.port;
 
   // ---- who is let in
@@ -118,6 +118,16 @@ const ticketFor = (n, did, o) => makeTicket(secret, Object.assign({ host: HOST, 
   delete engine.rooms[0].fail.createTransport;
   ok('a TypeError from the media layer (a description it refuses) is 400', f400.status === 400 && !/bad parameters/.test(f400.text));
   ok('after a failure the person may carry on', (await call(P, sidA, { op: 'createTransport', args: { direction: 'recv' } })).status === 200);
+
+  // ---- last-N and speakers over the wire
+  ok('the hello carries the limits the relay was started with and the (empty) list of speakers', hello.room.lastN.audio === 2 && hello.room.lastN.video === 1 && Array.isArray(hello.speakers) && hello.speakers.length === 0);
+  ok('pauseConsumer is a call the relay knows: with nothing it is 400, for a consumer that is not yours 404', (await call(P, sidA, { op: 'pauseConsumer', args: {} })).status === 400 && (await call(P, sidA, { op: 'pauseConsumer', args: { consumerId: 'nope' } })).status === 404 && (await call(P, sidA, { op: 'pauseConsumer', args: { consumerId: 'x', extra: 1 } })).status === 400);
+  { const ap = await call(P, sidB, { op: 'produce', args: { transportId: Object.keys(Object.fromEntries([...engine.rooms[0].transports].filter(([, t]) => t.peerId === B.events[0].data.peer && t.direction === 'send'))) [0], kind: 'audio', rtpParameters: { encodings: [{}] } } });
+    ok('(a person produces audio)', ap.status === 200, ap.text);
+    const bId = B.events[0].data.peer, nA2 = A.events.length;
+    engine.rooms[0].emit({ type: 'levels', volumes: [{ producerId: ap.json.result.id, volume: -30 }] });
+    ok('a loud producer reaches the other people as a `speakers` event with the next number in order', await until(() => A.events.length > nA2 && A.events[A.events.length - 1].type === 'speakers') && A.events[A.events.length - 1].data.peers.join() === bId && A.events.slice(nA2).every((e, i) => e.data.n === A.events[nA2].data.n + i));
+    ok('...and, when nobody is heard any more, an empty list arrives by itself once the hold (150 ms here) has run out', await until(() => A.events[A.events.length - 1].type === 'speakers' && A.events[A.events.length - 1].data.peers.length === 0, 2000)); }
 
   // ---- the rate limit
   { const C = await listen(P, ticketFor(1, 'did:c')); await until(() => C.events.length >= 1);
