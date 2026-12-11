@@ -209,6 +209,28 @@ try {
     const w2 = await window6([...stay, out], 6);
     ok('...and from then on it decodes every stream again (at least 5 frames a second) with no restart', w2[out].fps.length === N - 1 && Math.min(...w2[out].fps) >= 5, JSON.stringify(w2[out].fps.map((f) => +f.toFixed(1))));
     ok('...and every other page still decodes every stream', stay.every((i) => w2[i].fps.length === N - 1 && Math.min(...w2[i].fps) >= 5));
+
+    // ---- a second key change, handed to the pages ONE AT A TIME, seconds apart (what people do not do at the same instant: the keys reach each of them by its own route)
+    // While some pages hold the new epoch and others do not, a page that holds it seals under it. A page that does not hold it yet cannot read those streams and must neither
+    // stop nor break the rest: with k pages given the key, each page not yet given it reads exactly the streams of the pages not yet given it, and every page given it reads everything.
+    const E3 = E2 + 1, K3HEX = crypto.randomBytes(32).toString('hex'), all = [...Array(N).keys()], allKeys = { [EPOCH]: KEYHEX, [E2]: K2HEX, [E3]: K3HEX };
+    const seen0 = await Promise.all(all.map((i) => pages[i].evaluate(() => window.state().consuming.map((c) => c.id).sort().join())));
+    const epochDrops = async () => Promise.all(all.map(async (i) => (await pcounts(pages[i])).counts.dropped.epoch || 0));
+    for (let k = 1; k <= N; k++) {
+      const r = await pages[k - 1].evaluate((o) => window.setKeys(o.e, o.k), { e: E3, k: allKeys });
+      await sleep(5000);
+      const d0 = await epochDrops(), w = await window6(all, 4), d1 = await epochDrops();
+      const moving = (i) => w[i].fps.filter((f) => f >= 5).length, dead = (i) => w[i].fps.filter((f) => f <= 0.5).length;
+      const expect = (i) => i < k ? [N - 1, 0] : [N - 1 - k, k];
+      ok('second key change, ' + k + ' of ' + N + ' pages given it (' + (k < N ? 'the others still read only the old epochs' : 'everybody') + '): each page reads the streams it can and no others',
+        r.current === E3 && all.every((i) => w[i].fps.length === N - 1 && moving(i) === expect(i)[0] && dead(i) === expect(i)[1]), JSON.stringify(w.map((x) => x.fps.map((f) => +f.toFixed(1)))));
+      ok('...the pages not given it yet drop those frames for an unknown epoch (' + (N - k) + ' pages), the others drop none', all.every((i) => i < k ? d1[i] - d0[i] <= 5 : d1[i] - d0[i] > 50), JSON.stringify([d0, d1]));
+    }
+    await sleep(3000);
+    const dEnd = await epochDrops(), dEnd2 = await (async () => { await sleep(3000); return epochDrops(); })();
+    ok('once everybody holds the new key nothing is dropped for an unknown epoch any more', all.every((i) => dEnd2[i] - dEnd[i] <= 2), JSON.stringify([dEnd, dEnd2]));
+    const seen1 = await Promise.all(all.map((i) => pages[i].evaluate(() => window.state().consuming.map((c) => c.id).sort().join())));
+    ok('nobody restarted or re-joined for any of it: every page is taking the same streams as before', seen0.every((x, i) => x === seen1[i] && x.length > 0));
   }
 
   // somebody leaves
@@ -222,7 +244,7 @@ try {
   // the worker is told to forget its keys when the page leaves (the message is ordered before this one, so the answer shows it)
   const wLeft = await pages[gone].evaluate(() => window.workerCounts()), wStay = await pcounts(pages[0]);
   ok('the page that left has had its worker wiped (no space, no epoch, no key)', wLeft && wLeft.space === null && wLeft.current === null && wLeft.epochs.length === 0, JSON.stringify(wLeft && { space: wLeft.space, current: wLeft.current, epochs: wLeft.epochs }));
-  ok('...while a page still in the call holds its key (the same question, a different answer)', wStay.space === SPACE && wStay.current === EPOCH + 1 && wStay.epochs.length === 2 && wStay.epochs.includes(EPOCH) && wStay.epochs.includes(EPOCH + 1), JSON.stringify({ space: wStay.space, current: wStay.current, epochs: wStay.epochs }));
+  ok('...while a page still in the call holds its key (the same question, a different answer)', wStay.space === SPACE && wStay.current === EPOCH + 2 && wStay.epochs.length === 3 && wStay.epochs.includes(EPOCH) && wStay.epochs.includes(EPOCH + 1) && wStay.epochs.includes(EPOCH + 2), JSON.stringify({ space: wStay.space, current: wStay.current, epochs: wStay.epochs }));
   ok('the media server holds nothing of the one who left', !!gonePeer && er.stats().transports === 2 * (N - 1) && [...er.transports.values()].every((t) => t.peerId !== gonePeer));
 
   // everybody leaves
@@ -235,7 +257,7 @@ try {
   await relay.close().catch(() => {}); await engine.close().catch(() => {}); await host.close().catch(() => {});
   fs.rmSync(scratch, { recursive: true, force: true });
 }
-console.log('NOT shown by this run: a real camera or microphone, a second machine or a real network (no loss, no NAT, no TLS), anything about CPU limits (one run, one machine), a removed member being cut off mid-call, keys reaching people seconds apart, a relay operator reading frames, a modified client sending in the clear.');
+console.log('NOT shown by this run: a real camera or microphone, a second machine or a real network (no loss, no NAT, no TLS), anything about CPU limits (one run, one machine), a removed member being cut off mid-call, a person given only the newest key, a removal in the middle of a key change, a relay operator reading frames, a modified client sending in the clear.');
 done('real-call (' + N + ' people, ' + W + 'x' + H + ')');
 process.exit(process.exitCode || 0);
 
