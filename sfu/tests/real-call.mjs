@@ -186,6 +186,10 @@ try {
   ok('when a person leaves the others are told, and their streams are dropped', await until(async () => (await Promise.all(pages.slice(0, gone).map((p) => p.evaluate((id) => { const s = window.state(); return s.consuming.every((c) => c.peer !== id) && !s.peers.includes(id); }, gonePeer)))).every(Boolean), 10000));
   ok('...and the others keep receiving the rest', await until(async () => (await Promise.all(pages.slice(0, gone).map((p) => p.evaluate(() => window.stats())))).every((s) => s.inV.length >= N - 2), 10000));
   ok('the person who left is told the call is over for them', await until(async () => (await pages[gone].evaluate(() => window.ended())) === true, 5000));
+  // the worker is told to forget its keys when the page leaves (the message is ordered before this one, so the answer shows it)
+  const wLeft = await pages[gone].evaluate(() => window.workerCounts()), wStay = await pcounts(pages[0]);
+  ok('the page that left has had its worker wiped (no space, no epoch, no key)', wLeft && wLeft.space === null && wLeft.current === null && wLeft.epochs.length === 0, JSON.stringify(wLeft && { space: wLeft.space, current: wLeft.current, epochs: wLeft.epochs }));
+  ok('...while a page still in the call holds its key (the same question, a different answer)', wStay.space === SPACE && wStay.current === EPOCH && wStay.epochs.length === 1 && wStay.epochs[0] === EPOCH, JSON.stringify({ space: wStay.space, current: wStay.current, epochs: wStay.epochs }));
   ok('the media server holds nothing of the one who left', !!gonePeer && er.stats().transports === 2 * (N - 1) && [...er.transports.values()].every((t) => t.peerId !== gonePeer));
 
   // everybody leaves
