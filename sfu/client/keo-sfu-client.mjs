@@ -16,7 +16,7 @@
 // LAST-N (DESIGN.md section 22). The relay lets at most `call.hello.room.lastN.video` video and `.audio` audio streams flow to one person at once (resumeConsumer is refused beyond that),
 // and tells everybody who is speaking (`call.state.speakers`, the 'speakers' event). `call.follow()` applies the rules for you: it takes every stream paused, and keeps flowing the pinned
 // person, the people speaking and the last ones who did, with the best layer for the pinned or most recent speaker and the smallest for the rest (client/keo-lastn.mjs).
-//   const f = call.follow({ pinned });  f.on('flow', ({ peer, kind, flowing, track, full }) => ...);  f.pin(peerId | null);  f.entries();  f.stop();
+//   const f = call.follow({ pinned, kinds });   // `kinds` (['audio']) limits which kinds are taken at all; default both  f.on('flow', ({ peer, kind, flowing, track, full }) => ...);  f.pin(peerId | null);  f.entries();  f.stop();
 // Or choose yourself: consume(id, { paused: true }), then call.resume(consumerId) and call.pause(consumerId).
 //
 // What it does NOT do: draw anything, hold or fetch keys, or prove which member sent a frame.
@@ -197,6 +197,7 @@ function follow(call, hello, state, o) {
   }
   async function take(p) {
     if (entries.has(p.producer) || p.peer === hello.peer) return;
+    if (o.kinds && o.kinds.indexOf(p.kind) < 0) return;                  // a page that draws no video asks for ['audio']: the other kind is never taken
     const e = { producer: p.producer, peer: p.peer, kind: p.kind, layers: p.layers || 1, consumer: null, track: null, info: null, flowing: false, layer: undefined };
     entries.set(p.producer, e);
     try {
