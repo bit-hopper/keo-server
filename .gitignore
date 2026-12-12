@@ -6,3 +6,5 @@ scratch/
 # private working notes: every markdown file except the README
 *.md
 !README.md
+# settings for deploy/deploy.sh: a login, a key path, a host name
+deploy/deploy.env

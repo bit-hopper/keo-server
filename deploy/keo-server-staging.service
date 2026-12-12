@@ -1,0 +1,59 @@
+# systemd unit for a STAGING keo-server: a second host, with its own name, signing key and data, to try new code on before the real
+# host runs it. Same shape as keo-server.service (read its comments first); only the names, the port and the folders differ.
+# A host signs its answers for its own name, so staging is a different host, not a copy: people's names and posts made there do not
+# exist on the real host, and a staging name must never be the real host's name.
+#
+# One-time setup (as root on the machine that will run it; the console's browser ssh button is enough):
+#   1. DNS: an A record for the staging name (staging.example.com below) pointing at the machine.
+#   2. Caddy: if this machine already runs Caddy for the real host, add a block for the staging name to that Caddyfile
+#      (do not run a second Caddy: ports 80 and 443 are taken); same block as in Caddyfile, with port 9101:
+#          staging.example.com { reverse_proxy 127.0.0.1:9101
+#                                encode zstd gzip }
+#      then `systemctl reload caddy`. Port 9101, like 9100, stays closed in the firewall.
+#   3. Code and unit:
+#          git clone https://github.com/bit-hopper/keo-server.git /opt/keo-server-staging
+#          sed 's/staging.example.com/<the staging name>/' deploy/keo-server-staging.service > /etc/systemd/system/keo-server-staging.service
+#          systemctl daemon-reload && systemctl enable --now keo-server-staging
+#          journalctl -u keo-server-staging -n 30     # the host key and the one-time owner code
+#   4. Command-line access for deploy/deploy.sh: on your own machine make a key pair with `ssh-keygen -t ed25519` (in a folder you
+#      choose, not shared), add the PUBLIC half under the machine's SSH keys in the cloud console (the user name is the one at the
+#      end of the line), then `ssh -i <private key> <user>@<address>` must log in. Put those into deploy/deploy.env.
+#   Memory: the real host and this one share the machine's memory if they share the machine; the limit below is a guess (like the
+#   real unit's), not measured. If the machine is a small shared one, watch `systemctl status` and `free -m` after the first load.
+
+[Unit]
+Description=keo-server STAGING (staging.example.com)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=keo
+Group=keo
+# /var/lib/keo-server-staging, owned by the user above: the staging host's signing key and data. Not the real host's folder.
+StateDirectory=keo-server-staging
+WorkingDirectory=/opt/keo-server-staging
+ExecStart=/usr/bin/node /opt/keo-server-staging/bin/keo-server.js \
+  --data /var/lib/keo-server-staging \
+  --host staging.example.com \
+  --port 9101 \
+  --bind 127.0.0.1 \
+  --trust-proxy
+
+Restart=on-failure
+RestartSec=5
+MemoryMax=300M
+
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+LockPersonality=true
+
+[Install]
+WantedBy=multi-user.target
