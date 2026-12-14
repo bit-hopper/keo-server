@@ -149,7 +149,7 @@ const view = (s) => kd.canonicalJson(JSON.parse(JSON.stringify({ cx: s.cx, name:
 
   // ================================================================ a seeded random run
   const SEEDS = +(process.env.CX_SEEDS || 24), EVENTS = +(process.env.CX_EVENTS || 110);
-  let events = 0, applied = 0, sealedRuns = 0, planned = 0, lastKeyChanges = 0;
+  let events = 0, applied = 0, sealedRuns = 0, planned = 0, lastKeyChanges = 0, ownerAdds = 0, ownerAddsApplied = 0, ownerRemovals = 0, ownerRemovalsApplied = 0;
   for (let seed = 1; seed <= SEEDS; seed++) {
     const R = mulberry(seed * 7919), pick = (a) => a[Math.floor(R() * a.length)], chance = (p) => R() < p;
     // A public post (a postcard in the clear): mostly a good card, else one of the ways a card or its body can be wrong, and the two sizes at the cap.
@@ -185,12 +185,18 @@ const view = (s) => kd.canonicalJson(JSON.parse(JSON.stringify({ cx: s.cx, name:
       const actor = chance(0.55) && members.length ? pool.find((p) => p.did === pick(members)) || pick(pool) : chance(0.5) ? owner : pick(pool);
       const poolDid = () => pick(pool).did, anyTarget = () => (chance(0.8) ? poolDid() : chance(0.7) ? fakeDid(1 + Math.floor(R() * 40)) : 'nobody');
       const roll = R();
-      if (roll < 0.20) {
+      if (roll < 0.06) {
+        const body = { did: chance(0.9) ? (members.length ? pick(members) : poolDid()) : anyTarget() }; if (chance(0.04)) body.role = 'owner'; if (chance(0.03)) body.extra = 1;
+        const r = await S.go(actor, 'owner-add', body); ownerAdds++; if (r.x && r.x.applied) ownerAddsApplied++;
+      } else if (roll < 0.20) {
         const body = { did: anyTarget() }; const r = R(); if (r < 0.5) body.role = chance(0.9) ? pick(['member', 'admin']) : pick(['owner', 'root']); if (chance(0.03)) body.extra = 1;
         await S.go(actor, 'member-add', body);
       } else if (roll < 0.28) await S.go(actor, 'member-join', chance(0.97) ? {} : { x: 1 });
-      else if (roll < 0.40) await S.go(actor, 'member-remove', { did: chance(0.3) ? actor.did : pick((chance(0.9) ? members.filter((d) => d !== owner.did) : members).concat(members.length ? [] : [poolDid()])) });
-      else if (roll < 0.62 && (hs.policy && hs.policy.sealed ? true : chance(0.15))) {
+      else if (roll < 0.40) {
+        const target = chance(0.3) ? actor.did : pick((chance(0.9) ? members.filter((d) => d !== owner.did) : members).concat(members.length ? [] : [poolDid()]));
+        const wasOwner = hs.members[target] && hs.members[target].role === 'owner';
+        const r = await S.go(actor, 'member-remove', { did: target }); if (wasOwner) { ownerRemovals++; if (r.x && r.x.applied) ownerRemovalsApplied++; }
+      } else if (roll < 0.62 && (hs.policy && hs.policy.sealed ? true : chance(0.15))) {
         const sealed = !!(hs.policy && hs.policy.sealed), n0 = sealed ? hs.epoch.n : 0;
         const sensible = sealed && hs.members[actor.did] ? (n0 === 0 ? 'create' : hs.epochFresh ? pick(['remove', 'rekey']) : hs.epochPending.length ? 'add' : pick(['rekey', 'remove'])) : pick(['create', 'add', 'remove', 'rekey']);
         const reason = chance(0.65) ? sensible : pick(['create', 'add', 'remove', 'rekey']);
@@ -218,6 +224,7 @@ const view = (s) => kd.canonicalJson(JSON.parse(JSON.stringify({ cx: s.cx, name:
     events += S.n; applied += S.hs.seq - S.hs.disputed.length; if (sealed) { sealedRuns++; lastKeyChanges += S.hs.epoch.n; }
     ok('seed ' + seed + ' (' + (sealed ? 'private' : policy.sealed ? 'first event refused' : 'not private') + ', ' + (S.hs.policy ? S.hs.policy.join : '-') + '): ' + S.n + ' events, the host\'s reader and the reducer agree on every one, and the plan agrees with the host', S.bad.length === 0 && problems.length === 0, JSON.stringify(S.bad.concat(problems).slice(0, 3)));
   }
+  ok('owners were made and taken off in the random run: ' + ownerAdds + ' owner-adds (' + ownerAddsApplied + ' applied), ' + ownerRemovals + ' removals of an owner (' + ownerRemovalsApplied + ' applied)', ownerAddsApplied >= 10 && ownerRemovalsApplied >= 3, ownerAdds + ' ' + ownerAddsApplied + ' ' + ownerRemovals + ' ' + ownerRemovalsApplied);
   ok('the random run was not trivial: ' + events + ' events, ' + applied + ' of them applied, ' + sealedRuns + ' private constellations holding ' + lastKeyChanges + ' key changes in all', events >= SEEDS * EVENTS && applied > events / 4 && sealedRuns >= SEEDS / 2 && lastKeyChanges >= SEEDS, events + ' ' + applied + ' ' + sealedRuns + ' ' + lastKeyChanges);
 
   // ================================================================ rooms: a parent, settings, a look
@@ -333,6 +340,43 @@ const view = (s) => kd.canonicalJson(JSON.parse(JSON.stringify({ cx: s.cx, name:
       const r = await cs.apply(g.state, { id: 'j', type: 'member-join', cx: 'g', who: pool[1].did, body: {} });
       return r.ok && r.applied === false && r.error === KEY;
     })()), 'not refused');
+  }
+  // Owners, in fixed order: the host's reader and the reducer give the same answer, in the same words, for each step. (What depends on the parent's people is the host's alone and
+  // is tested in the host's own tests/owners.test.js.)
+  {
+    const S = sim(); await S.go(pool[0], 'genesis', { name: 'owners-fixed', host: HOST, policy: { join: 'open' } });
+    for (let i = 1; i <= 9; i++) await S.go(pool[i], 'member-join', {});
+    const step = async (label, who, type, body, applied, needle) => {
+      const r = await S.go(who, type, body);
+      ok('owners: ' + label, r.x.applied === applied && (applied || String(r.x.error).indexOf(needle) >= 0) && S.bad.length === 0, JSON.stringify([r.x, r.y, S.bad]));
+    };
+    await step('a member cannot make an owner', pool[1], 'owner-add', { did: pool[2].did }, false, 'Only an owner');
+    await S.go(pool[0], 'member-add', { did: pool[1].did, role: 'admin' });      // already in: refused, both
+    await step('an owner makes an owner', pool[0], 'owner-add', { did: pool[1].did }, true);
+    await step('...not twice', pool[0], 'owner-add', { did: pool[1].did }, false, 'already an owner');
+    await step('...nor somebody who is not in', pool[0], 'owner-add', { did: fakeDid(3) }, false, 'not in');
+    await step('...nor with a field too many', pool[0], 'owner-add', { did: pool[2].did, role: 'owner' }, false, 'who to make an owner');
+    await step('an owner may take another owner off', pool[0], 'member-remove', { did: pool[1].did }, true);
+    await step('a person who was taken off is not in, so cannot be made an owner', pool[0], 'owner-add', { did: pool[1].did }, false, 'not in');
+    await S.go(pool[1], 'member-join', {});
+    await step('...once back in', pool[0], 'owner-add', { did: pool[1].did }, true);
+    await step('an owner may leave while another remains', pool[1], 'member-remove', { did: pool[1].did }, true);
+    await S.go(pool[1], 'member-join', {});
+    for (let i = 1; i <= 7; i++) await S.go(pool[0], 'owner-add', { did: pool[i].did });
+    ok('owners: eight are owners', Object.keys(S.hs.members).filter((d) => S.hs.members[d].role === 'owner').length === 8 && S.bad.length === 0, JSON.stringify(S.bad));
+    await step('a ninth is refused in the same words', pool[0], 'owner-add', { did: pool[8].did }, false, 'at most 8');
+        for (let i = 1; i <= 7; i++) await S.go(pool[0], 'member-remove', { did: pool[i].did });
+    ok('owners: the others were taken off, one owner is left', Object.keys(S.hs.members).filter((d) => S.hs.members[d].role === 'owner').length === 1 && S.bad.length === 0, JSON.stringify(S.bad));
+    await step('the last owner cannot leave', pool[0], 'member-remove', { did: pool[0].did }, false, 'The owner cannot be removed or leave');
+    await step('a member cannot make herself an owner', pool[8], 'owner-add', { did: pool[8].did }, false, 'Only an owner');
+    await S.go(pool[0], 'member-add', { did: pool[5].did, role: 'admin' });      // 5 is already in as a member: refused, both
+    {
+      const A = sim(); await A.go(pool[0], 'genesis', { name: 'owners-admin', host: HOST, policy: { join: 'invite' } });
+      await A.go(pool[0], 'member-add', { did: pool[2].did, role: 'admin' }); await A.go(pool[0], 'member-add', { did: pool[3].did });
+      const other = await A.go(pool[2], 'owner-add', { did: pool[3].did }), self = await A.go(pool[2], 'owner-add', { did: pool[2].did });
+      ok('owners: an admin may not make another an owner but may make herself one where no parent is known; both sides say and do the same', other.x.applied === false && /Only an owner/.test(other.x.error) && self.x.applied === true && A.ss.members[pool[2].did].role === 'owner' && A.bad.length === 0, JSON.stringify([other.x, self.x, A.bad]));
+    }
+    ok('owners: both sides hold the same people and roles at the end', JSON.stringify(Object.keys(S.hs.members).sort().map((d) => [d, S.hs.members[d].role])) === JSON.stringify(Object.keys(S.ss.members).sort().map((d) => [d, S.ss.members[d].role])) && S.bad.length === 0);
   }
   done('cxstate-agreement');
 })().catch((e) => { console.error('CRASH', e); process.exit(2); });
