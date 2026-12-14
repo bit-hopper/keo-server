@@ -126,6 +126,23 @@ const PURPOSE = 'keo-call-join';
   r = await post('lounge', bob, {});
   ok('a member of the parent who never joined the room is not in the room, so no ticket', r.status === 422 && /Only a member/.test(r.json.error), r.text);
 
+  // ---- a person taken out of the PARENT gets no ticket for its rooms (a removal from the parent writes nothing in the room's log)
+  { const erin = await person();
+    rr = await send('club', erin, 'member-join', {}); ok('setup: erin joins the parent', rr.status === 200, rr.text);
+    rr = await send('lounge', erin, 'member-join', {}); ok('setup: erin joins the room', rr.status === 200, rr.text);
+    r = await post('lounge', erin, {});
+    ok('erin, in the parent and in the room, gets a ticket for the room', r.status === 200, r.text);
+    rr = await send('club', alice, 'member-remove', { did: erin.id.did }); ok('the owner of the parent takes erin out of it', rr.status === 200, rr.text);
+    r = await post('lounge', erin, {});
+    ok('erin still stands in the list of the room, but gets no ticket for it', r.status === 422 && /no longer in the constellation this room belongs to, so you cannot join its call/.test(r.json.error) && (await call('GET', '/c/lounge')).json.members === 2, r.text);
+    r = await post('lounge', erin, {});
+    ok('...and a refused request does not use up anything: the same words again', r.status === 422 && /no longer in the constellation/.test(r.json.error), r.text);
+    r = await post('lounge', alice, {});
+    ok('the owner of the room, who is still in the parent, still gets one', r.status === 200, r.text);
+    rr = await send('club', erin, 'member-join', {}); ok('erin joins the parent again', rr.status === 200, rr.text);
+    r = await post('lounge', erin, {});
+    ok('back in the parent she gets a ticket for the room again (the room never took her out)', r.status === 200, r.text); }
+
   // ---- the relay's side of a ticket
   const mk = (o) => rt.makeTicket(SECRET, Object.assign({ host: 'h.example', name: 'club', cx: 'A'.repeat(43), did: 'did:keo:zzz', now: clock }, o));
   const vt = (t, o) => rt.verifyTicket(SECRET, t, Object.assign({ host: 'h.example', now: clock }, o));

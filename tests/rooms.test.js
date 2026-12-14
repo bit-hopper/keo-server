@@ -105,15 +105,44 @@ const sealedBody = (epoch, n) => ({ v: 1, suite: ke.BODY_SUITE, epoch, salt: kd.
   r = await send('lounge', bob, 'post', { kind: 'text', text: 'hello room' });
   ok('a member of the room posts as in any constellation', r.status === 200, r.text);
 
-  // ---- leaving the parent does not take a person out of the room
+  // ---- leaving the parent: the person stays in the room's list (so the room's owner can take them out and, in a private room, change the key) but can do nothing there
   r = await send('snacks', bob, 'member-remove', { did: bob.id.did });
   ok('bob leaves the parent', r.status === 200 && (await call('GET', '/c/snacks')).json.members === 2, r.text);
+  ok('...the list of the room still holds him (a removal from the parent writes nothing in the room)', (await call('GET', '/c/lounge')).json.members === 3);
   r = await send('lounge', bob, 'post', { kind: 'text', text: 'still here' });
-  ok('he is still in the room and may post there', r.status === 200, r.text);
+  ok('he can no longer post in the room', refused(r, 'no longer in the constellation this room belongs to'), r.text);
+  r = await send('lounge', bob, 'member-add', { did: frank.id.did });
+  ok('...nor add anybody to it', refused(r, 'no longer in the constellation'), r.text);
+  r = await send('lounge', bob, 'member-remove', { did: carol.id.did });
+  ok('...nor remove anybody from it', refused(r, 'no longer in the constellation'), r.text);
+  r = await send('lounge', alice, 'post', { kind: 'text', text: 'the others go on' });
+  ok('the others in the room go on as before', r.status === 200, r.text);
   r = await send('lounge', alice, 'member-remove', { did: bob.id.did });
   ok('the room\'s owner takes him out', r.status === 200, r.text);
   r = await send('lounge', bob, 'member-join', {});
   ok('and he cannot come back in: he is no longer in the parent', refused(r, 'constellation it belongs to'), r.text);
+  { // an admin of a room and a member who both leave the parent (an invitation-only room, so the admin can be added)
+    const gina = await person(), hal = await person();
+    for (const w of [gina, hal]) r = await send('snacks', w, 'member-join', {});
+    r = await send('den', alice, 'genesis', { name: 'den', host: H.host, policy: { join: 'invite' }, parent: 'snacks' });
+    r = await send('den', alice, 'member-add', { did: gina.id.did, role: 'admin' });
+    const r2 = await send('den', alice, 'member-add', { did: hal.id.did });
+    ok('(setup: gina is an admin of the room, hal a member, both in the parent)', r.status === 200 && r2.status === 200 && (await call('GET', '/c/den')).json.members === 3, r.text + r2.text);
+    r = await send('den', gina, 'post', { kind: 'text', text: 'in the parent, she posts' });
+    ok('while she is in the parent the admin posts', r.status === 200, r.text);
+    r = await send('snacks', gina, 'member-remove', { did: gina.id.did }); ok('gina leaves the parent', r.status === 200, r.text);
+    r = await send('snacks', alice, 'member-remove', { did: hal.id.did }); ok('hal is taken out of the parent', r.status === 200, r.text);
+    r = await send('den', gina, 'room-set', { voice: true, video: false, ephemeral: false, join: 'invite', title: 'Mine', activity: '', pinned: false });
+    ok('an admin of the room who left the parent cannot change the room', refused(r, 'no longer in the constellation'), r.text);
+    r = await send('den', gina, 'member-add', { did: bob.id.did });
+    ok('...cannot add anybody to it', refused(r, 'no longer in the constellation'), r.text);
+    r = await send('den', gina, 'member-remove', { did: hal.id.did });
+    ok('...and cannot take anybody out of it either', refused(r, 'no longer in the constellation'), r.text);
+    r = await send('den', hal, 'member-remove', { did: hal.id.did });
+    ok('a member who is out of the parent may still leave the room by themselves', r.status === 200, r.text);
+    r = await send('den', gina, 'member-remove', { did: gina.id.did });
+    ok('...and so may the admin', r.status === 200, r.text);
+  }
 
   // ---- a private parent
   r = await send('secrets', alice, 'genesis', { name: 'secrets', host: H.host, policy: { join: 'invite', sealed: true } });
@@ -239,6 +268,17 @@ const sealedBody = (epoch, n) => ({ v: 1, suite: ke.BODY_SUITE, epoch, salt: kd.
   ok('(the key is stepped on for carol)', r.status === 200, r.text);
   r = await setRoom('hush', alice, { sealed: sealedBody(2) });
   ok('...and a look is taken under the new key once it has', r.status === 200, r.text);
+  { // an admin of the private room is taken out of the private parent: her key change is not taken (the owner's removal of her from the room, then a fresh key, is the way)
+    const eve = await person();
+    r = await send('secrets', alice, 'member-add', { did: eve.id.did }); const a1 = r.status;
+    r = await send('hush', alice, 'member-add', { did: eve.id.did, role: 'admin' });
+    ok('(setup: eve is in the private parent and an admin of the private room)', a1 === 200 && r.status === 200, r.text);
+    r = await send('secrets', alice, 'member-remove', { did: eve.id.did });
+    ok('eve is taken out of the private parent', r.status === 200, r.text);
+    const kc3 = await keyChange({ space: cxOf.hush, epoch: 3, prev: null, reason: 'rekey', dids: [alice.id.did, carol.id.did, eve.id.did] });
+    r = await send('hush', eve, 'epoch', kc3.body, kc3.copies);
+    ok('an admin of the private room who is out of its parent cannot change its key', refused(r, 'no longer in the constellation this room belongs to'), r.text);
+  }
 
   // ---- a restart keeps the link
   const port = H.port;

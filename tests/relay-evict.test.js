@@ -131,6 +131,50 @@ const until = async (f, ms) => { const t0 = Date.now(); while (Date.now() - t0 <
   r = await send('other', alice, 'member-remove', { did: erin.id.did });
   ok('a removal in another constellation names that constellation\'s id and not the first\'s', r.status === 200 && await until(() => stub.reqs.length === n3 + 1) && (() => { const e = rt.verifyEvict(SECRET, bearer(stub.reqs[n3]), { now: clock }).e; return e.cx === cxOf.other && e.cx !== cxOf.club && e.did === erin.id.did; })());
 
+  // a removal from a PARENT is told for the parent's own call and for the call of every room of it that the person is in (and for no other)
+  {
+    const evOf = (from) => stub.reqs.slice(from).map((q) => rt.verifyEvict(SECRET, bearer(q), { now: clock }).e);
+    const mkRoom = async (name, parent, join) => { const x = await send(name, alice, 'genesis', { name, host: H.host, policy: { join: join || 'open' }, parent }); ok('setup: ' + name, x.status === 200, x.text); };
+    r = await send('hub', alice, 'genesis', { name: 'hub', host: H.host, policy: { join: 'open' } });
+    await mkRoom('hub-a', 'hub'); await mkRoom('hub-b', 'hub');
+    for (const w of [bob, carol, dave]) await send('hub', w, 'member-join', {});
+    await send('hub-a', bob, 'member-join', {}); await send('hub-b', bob, 'member-join', {}); await send('hub-a', carol, 'member-join', {});
+    await sleep(50);
+    const m0 = stub.reqs.length;
+    r = await send('hub', alice, 'member-remove', { did: bob.id.did });
+    ok('the owner takes bob out of the parent: the host takes it', r.status === 200, r.text);
+    ok('...and the relay is told three times: the parent and both rooms bob is in', await until(() => stub.reqs.length === m0 + 3), stub.reqs.length - m0);
+    await sleep(120);
+    let ev = evOf(m0);
+    ok('...no more', stub.reqs.length === m0 + 3, stub.reqs.length - m0);
+    ok('...all for bob, once for each of the three constellations by id', ev.every((e) => e && e.did === bob.id.did) && [cxOf.hub, cxOf['hub-a'], cxOf['hub-b']].every((c) => ev.filter((e) => e.cx === c).length === 1), ev);
+    const m1 = stub.reqs.length;
+    r = await send('hub', carol, 'member-remove', { did: carol.id.did });
+    ok('carol leaves the parent by herself', r.status === 200, r.text);
+    ok('...the relay is told for the parent and the one room she is in', await until(() => stub.reqs.length === m1 + 2), stub.reqs.length - m1);
+    await sleep(120); ev = evOf(m1);
+    ok('...and for no other room', stub.reqs.length === m1 + 2 && ev.every((e) => e.did === carol.id.did) && ev.some((e) => e.cx === cxOf['hub-a']) && !ev.some((e) => e.cx === cxOf['hub-b']), ev);
+    const m2 = stub.reqs.length;
+    r = await send('hub', alice, 'member-remove', { did: dave.id.did });
+    await sleep(150);
+    ok('a person who is in no room of it is told for the parent alone', r.status === 200 && stub.reqs.length === m2 + 1 && evOf(m2)[0].cx === cxOf.hub, stub.reqs.length - m2);
+    const m3 = stub.reqs.length;
+    r = await send('hub-a', alice, 'member-remove', { did: bob.id.did });
+    await sleep(150);
+    ok('a removal from a room alone is told for that room alone (a room has no rooms)', r.status === 200 && stub.reqs.length === m3 + 1 && evOf(m3)[0].cx === cxOf['hub-a'] && evOf(m3)[0].did === bob.id.did, stub.reqs.length - m3);
+    // more rooms than one page of the host's reading: a person in 105 rooms is told for each of them and for the parent
+    r = await send('mass', alice, 'genesis', { name: 'mass', host: H.host, policy: { join: 'open' } });
+    const zed = await person(); await send('mass', zed, 'member-join', {});
+    for (let i = 0; i < 105; i++) { const nm = 'mass-' + String(i).padStart(3, '0'); await send(nm, alice, 'genesis', { name: nm, host: H.host, policy: { join: 'open' }, parent: 'mass' }); await send(nm, zed, 'member-join', {}); }
+    await sleep(100);
+    const m4 = stub.reqs.length;
+    r = await send('mass', zed, 'member-remove', { did: zed.id.did });
+    ok('a person in 105 rooms leaves the parent', r.status === 200, r.text);
+    ok('...the relay is told 106 times (every room, and the parent)', await until(() => stub.reqs.length === m4 + 106, 8000), stub.reqs.length - m4);
+    await sleep(150); ev = evOf(m4);
+    ok('...each constellation once, all for her', stub.reqs.length === m4 + 106 && new Set(ev.map((e) => e.cx)).size === 106 && ev.every((e) => e.did === zed.id.did), new Set(ev.map((e) => e.cx)).size);
+  }
+
   // a relay that is down: the removal does not fail and is not late
   stub.mode = 'error';
   const n4 = stub.reqs.length, t0 = Date.now();
