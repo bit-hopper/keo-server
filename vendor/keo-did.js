@@ -163,7 +163,7 @@
   //
   // This is what a phone-app implementer must reproduce byte for byte; rawMessage below and the phone tests in tests/keo-did-test.js are the reference.
   var RAW_SCHEME = 'p256-raw';
-  var PURPOSES = ['inception', 'add-authority', 'add-device', 'session', 'remove-authority', 'remove-device', 'set-encryption-key'];
+  var PURPOSES = ['inception', 'add-authority', 'add-device', 'session', 'remove-authority', 'remove-device', 'set-encryption-key', 'set-pq'];
   var KEY_KINDS = ['platform', 'security-key', 'phone'];
   function rawMessage(purpose, hashBytes) {
     var label = enc.encode('keo/authority/v1'), p = enc.encode(purpose), h = bytesOf(hashBytes);
@@ -221,6 +221,19 @@
     return !!j && j.kty === 'EC' && j.crv === 'P-256' && typeof j.x === 'string' && typeof j.y === 'string' && j.d === undefined;
   }
 
+  // ---- the post-quantum layer (keo-pq.js), looked up when it is needed ---------------------------------------------------------------
+  // keo-pq.js loads THIS file (it needs encodings and hashing), so this file cannot load it: the lookup is made at the moment a log shows post-quantum
+  // material, never when the file loads. Null when the layer is not there (a page or a copy of this file that does not carry it). WHAT NULL MEANS: an
+  // identity whose log names post-quantum keys is REFUSED, never read as a classical one: a build that cannot check the rule must not act as if the
+  // rule were not there. (An OLD build, from before this layer existed, ignores the extra members and reads such an identity as classical; that is
+  // the design's compatibility rule for builds that cannot know, not a choice made here.) An identity with no post-quantum material never asks.
+  function pqLib() {
+    var lib = null;
+    if (typeof module === 'object' && module.exports && typeof require === 'function') { try { lib = require('./keo-pq.js'); } catch (e) { lib = null; } }
+    else if (typeof globalThis !== 'undefined') lib = globalThis.keoPq || null;
+    return lib && typeof lib.setPqError === 'function' ? lib : null;
+  }
+
   // ---- verifying an inception (7.5, 7.8 steps 3) -----------------------------------------------------------------
   // `rec` is { inception, sigs: { discovery: b64u, authority: [ assertion... ] } }. Resolves to { ok, did, error? }.
   // Needs no network: it checks that the event is well formed, that the discovery key proves possession, and that at
@@ -252,6 +265,18 @@
       if (encErr) return Promise.resolve(fail('state.encryption ' + encErr));
       if (st.encryption.version !== 1) return Promise.resolve(fail('state.encryption must be version 1 in an inception'));
     }
+    // pq is optional the same way: an identity made with post-quantum keys names them here, so the DID (a hash of this event) pins them. An identity
+    // that does not has no `pq` member at all; one that has a member that is not a well formed state is refused, never read as classical.
+    var P = null;
+    if (st.pq !== undefined) {
+      P = pqLib();
+      if (!P) return Promise.resolve(fail('state.pq is present and this build cannot check post-quantum keys'));
+      var pqErr = P.stateError(st.pq);
+      if (pqErr) return Promise.resolve(fail('state.pq ' + pqErr));
+      if (st.pq.version !== 1) return Promise.resolve(fail('state.pq must be version 1 in an inception'));
+      var badDev = (st.devices || []).map(function (d) { return P.deviceEntryError(d, st.pq); }).filter(Boolean)[0];
+      if (badDev) return Promise.resolve(fail('state.devices has a device that ' + badDev));
+    }
     var dkBytes;
     try { dkBytes = z32decode(disc.key); } catch (err) { return Promise.resolve(fail('discovery key is not z-base-32')); }
     if (dkBytes.length !== 32 || z32encode(dkBytes) !== disc.key) return Promise.resolve(fail('discovery key is not 32 bytes'));
@@ -269,6 +294,11 @@
         return Promise.all(checks).then(function (rs) {
           var good = rs.filter(Boolean).length;
           if (good < auth.threshold) return fail('only ' + good + ' of ' + auth.threshold + ' required authority signatures verify');
+          if (P) {
+            // the possession proof: whoever made the identity holds the post-quantum key it names (purpose 'inception', body H(inception))
+            var possession = P.authoritySigError(sigs.pq, 'inception', H, { alg: st.pq.alg, version: st.pq.version }, unb64u(st.pq.key));
+            if (possession) return fail('the post-quantum possession signature ' + possession);
+          }
           return { ok: true, did: didFor(disc.key, b64u(H)) };
         });
       });
@@ -350,7 +380,7 @@
   //
   // `version` must be exactly one more than the last published (1 for the first, whether it comes from this event or from the inception), and
   // at most ENCRYPTION_VERSIONS_MAX: every version stays in the log for ever, so that mail sent to an old one can still be read, and every one is
-  // about 1.7 KB of a log that is carried in a card of at most 24,000 characters. The result of verifyLog carries `encryption` (the latest) and
+  // about 1.7 KB of a log that is carried in a card of at most 65,536 characters (24,000 before the post-quantum signatures needed room). The result of verifyLog carries `encryption` (the latest) and
   // `encryptionHistory` (every version, oldest first).
   function setEncryptionKeyEvent(prevEvent, entry, time) {
     return eventHash(prevEvent).then(function (h) {
@@ -371,7 +401,7 @@
     return keys;
   }
 
-  var EVENT_TYPES = ['add-authority', 'add-device', 'remove-authority', 'remove-device', 'set-encryption-key'];
+  var EVENT_TYPES = ['add-authority', 'add-device', 'remove-authority', 'remove-device', 'set-encryption-key', 'set-pq'];
   // An event's `time` is whatever the signer's device wrote, and a reader uses it to say WHEN a device was removed (a statement made before that
   // moment still counts). So a log may not go back in time: an event may not be dated more than this before the latest time an earlier event (or the
   // inception) carries. The allowance is for two of a person's own devices whose clocks differ (the event is signed on whichever device they are on): a
@@ -446,10 +476,18 @@
       if (latestTime > 0 && evTime < latestTime - EVENT_TIME_SKEW_MS) return fail('event ' + at + ' is dated before an earlier event', at);
       if (!(latestTime > 0) || evTime > latestTime) latestTime = evTime;
       var addAuth = e.type === 'add-authority', removeAuth = e.type === 'remove-authority', removing = removeAuth || e.type === 'remove-device';
-      var setting = e.type === 'set-encryption-key';
+      var setting = e.type === 'set-encryption-key', settingPq = e.type === 'set-pq';
       // (set explicitly: a bare `var dev` would keep the value of the previous event, and a removal would push that device again)
       var key = null, dev = undefined, goneKey = null, goneDev = null;
-      if (setting) {
+      if (settingPq) {
+        // The one event that gives an existing identity post-quantum keys, or replaces them with the next version (never takes them away: nothing
+        // does). Its own proofs are checked below, after the passkey threshold.
+        if (e.add !== undefined || e.remove !== undefined) return fail('event ' + at + ' sets post-quantum keys and also adds or removes', at);
+        var PL = pqLib();
+        if (!PL) return fail('event ' + at + ' sets post-quantum keys and this build cannot check them', at);
+        var spErr = PL.setPqError(e.set, { pq: st.pq || null, deviceIds: st.devices.map(function (d) { return d.id; }) });
+        if (spErr) return fail('event ' + at + ' ' + spErr, at);
+      } else if (setting) {
         if (e.add !== undefined || e.remove !== undefined) return fail('event ' + at + ' sets a key and also adds or removes', at);
         var setErr = encryptionEntryError(e.set);
         if (setErr) return fail('event ' + at + ' ' + setErr, at);
@@ -481,6 +519,11 @@
         if (dev !== undefined && (!dev || typeof dev.id !== 'string' || !isPublicEcJwk(dev.jwk))) return fail('event ' + at + ' adds a malformed device', at);
         if (dev && st.devices.some(function (d) { return d.id === dev.id; })) return fail('event ' + at + ' adds a device the identity already has', at);
         if (dev && st.revokedDevices.some(function (d) { return d.id === dev.id || sameKey(d.jwk, dev.jwk); })) return fail('event ' + at + ' adds a device the identity removed', at);
+        // Once the identity has post-quantum keys, a device it adds carries its commitment (an identity with none ignores an extra member).
+        if (dev && st.pq) {
+          var devPq = pqLib().deviceEntryError(dev, st.pq);
+          if (devPq) return fail('event ' + at + ' adds a device that ' + devPq, at);
+        }
       }
       var H = await eventHash(e);
       // the existing keys: distinct, each listed before this event, as many as the threshold; the key being removed does not count
@@ -492,6 +535,11 @@
         if (await verifySignature(a, k, H, e.type)) good++;
       }
       if (good < st.authority.threshold) return fail('event ' + at + ': only ' + good + ' of ' + st.authority.threshold + ' required authority signatures verify', at);
+      if (settingPq) {
+        // the proofs of possession: the new key signs (and, from version 2, the key it replaces), over H(e)
+        var proofErr = pqLib().setPqSigsError(e, H, sigs, st.pq || null);
+        if (proofErr) return fail('event ' + at + ' ' + proofErr, at);
+      }
       if (addAuth) {
         // the new key must prove it is held by whoever is adding it
         var nk = sigs.newKey;
@@ -499,6 +547,12 @@
         st.authority.keys.push(key);
       }
       if (dev) st.devices.push(dev);
+      if (settingPq) {
+        // copies, not the event's own objects: the commitments go into the folded state and must not change the log
+        var applied = pqLib().applySetPq(e.set);
+        st.pq = applied.pq;
+        st.devices = st.devices.map(function (d) { var c = {}; Object.keys(d).forEach(function (m) { c[m] = d[m]; }); c.pq = applied.commitments[d.id]; return c; });
+      }
       if (setting) { st.encryption = JSON.parse(JSON.stringify(e.set)); st.encryptionHistory.push(JSON.parse(JSON.stringify(e.set))); }
       if (goneKey) {
         st.authority.keys = st.authority.keys.filter(function (x) { return x !== goneKey; });
@@ -514,6 +568,21 @@
     return { ok: true, did: inc.did, state: st, seq: lastSeq };
   }
 
+  // A log as the identity's PRESENT state: verifyLog, and then, when the identity has post-quantum keys, the attestation `log.pqHead` that says this
+  // is the end of the log (keo-pq.js verifyHead). verifyLog alone is for a prefix of a log (the wiki checks an author as of a point in the log, and a
+  // prefix has no attestation of its own) and cannot tell a log somebody extended with signatures a quantum machine could forge from the identity's
+  // own: this is the call for any log that is going to be taken as how things stand NOW, and the one a log must pass before compareLogs sees it. An
+  // identity with no post-quantum keys is exactly verifyLog. Resolves like verifyLog; a refusal here is `{ ok: false, error }` with no `failedAt`.
+  async function verifyCurrent(log, expectDid) {
+    // through the exported verifyLog, looked up now: a test that counts the checks of a log, or stands in for the check, sees this one too
+    var v = await api.verifyLog(log, expectDid);
+    if (!v.ok || !v.state.pq) return v;
+    var P = pqLib();
+    if (!P) return { ok: false, error: 'this identity has post-quantum keys and this build cannot check them' };
+    var why = await P.verifyHead(log, v.did, v.state.pq);
+    return why ? { ok: false, error: why } : v;
+  }
+
   // How a log that has just been shown compares with the one already kept for the same identity: the one rule for "pin the longest log"
   // (keo-wikistore.js keeps the log book, keo-hello.js refuses a proof by it). Both logs must already verify against the same DID, so they
   // share one inception and only the events are compared; an event is compared by what it says, not by who signed it. `kept` is null when
@@ -523,7 +592,8 @@
   //   'extended'  the shown log holds every event the kept one does, and more
   //   'shorter'   the kept log holds every event the shown one does, and more: an older copy, which cannot undo what the newer one says
   //   'fork'      the two disagree about an event both hold; `at` is its place (1 is the first event after the inception)
-  // Not for logs that have not been verified: the caller does that first.
+  // Not for logs that have not been verified: the caller does that first, with verifyCurrent (not verifyLog) for an identity that has post-quantum keys:
+  // an event is compared by what it says and not by who signed it, so a log extended with forged passkey signatures would be 'extended' here.
   function compareLogs(kept, shown) {
     if (!kept) return { status: 'new' };
     var a = kept.events || [], b = (shown && shown.events) || [], common = Math.min(a.length, b.length);
@@ -533,11 +603,11 @@
     return { status: b.length > a.length ? 'extended' : b.length === a.length ? 'same' : 'shorter' };
   }
 
-  return {
+  var api = {
     addAuthorityEvent: addAuthorityEvent, addDeviceEvent: addDeviceEvent, removeAuthorityEvent: removeAuthorityEvent, removeDeviceEvent: removeDeviceEvent,
     setEncryptionKeyEvent: setEncryptionKeyEvent, encryptionEntryError: encryptionEntryError, mailSeed: mailSeed,
     ENCRYPTION_ALG: ENCRYPTION_ALG, ENCRYPTION_KEY_BYTES: ENCRYPTION_KEY_BYTES, ENCRYPTION_VERSIONS_MAX: ENCRYPTION_VERSIONS_MAX,
-    verifyLog: verifyLog, compareLogs: compareLogs, listedKeys: listedKeys, isPublicEcJwk: isPublicEcJwk,
+    verifyLog: verifyLog, verifyCurrent: verifyCurrent, pqLib: pqLib, compareLogs: compareLogs, listedKeys: listedKeys, isPublicEcJwk: isPublicEcJwk,
     latestEventTime: latestEventTime, newEventTimeError: newEventTimeError, EVENT_TIME_SKEW_MS: EVENT_TIME_SKEW_MS,
     verifySignature: verifySignature, rawMessage: rawMessage, RAW_SCHEME: RAW_SCHEME, PURPOSES: PURPOSES, KEY_KINDS: KEY_KINDS,
     b64u: b64u, unb64u: unb64u, z32encode: z32encode, z32decode: z32decode,
@@ -546,4 +616,5 @@
     discoverySeed: discoverySeed, ed25519FromSeed: ed25519FromSeed,
     derToRaw: derToRaw, verifyAssertion: verifyAssertion, verifyInception: verifyInception
   };
+  return api;
 });

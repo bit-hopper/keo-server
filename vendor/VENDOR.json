@@ -1,8 +1,8 @@
 {
   "keo-did.js": {
     "from": "keowebputer shell/keo-did.js",
-    "keowebputerCommit": "27ec563",
-    "sha256": "decd17f19be6f02fe3d27dabb7fb899a38385187a37d10767d6c6d93ea7d58d0",
+    "keowebputerCommit": "17615d8",
+    "sha256": "f720800f2893cf64e25028944a641b457e13427e80db8e724f2e1f6e324c9f74",
     "note": "Copied byte for byte. Do not edit here: change it in keowebputer and copy again. tests/vendor.test.js checks the hash, and the copy in keowebputer too when KEO_REPO names it."
   },
   "keo-cxpost.js": {
@@ -22,5 +22,17 @@
     "keowebputerCommit": "c15ef7f",
     "sha256": "e9b36b78a127857a4e1a1a822bb95f40c6488034e1295296f3dc765c7778fe7b",
     "note": "Copied byte for byte. The host checks the settings of a room and the look of one that is not private with these rules (mechanicsError, lookError); it never seals or opens a look. It loads no other file. Do not edit here: change it in keowebputer and copy again. tests/vendor.test.js checks the hash, and the copy in keowebputer too when KEO_REPO names it."
+  },
+  "keo-pq.js": {
+    "from": "keowebputer shell/keo-pq.js",
+    "keowebputerCommit": "17615d8",
+    "sha256": "d77a2569d6b435ba4fbd8707424449d7ea7a5a5590941ce9013eb979ab1ca4f5",
+    "note": "Copied byte for byte. keo-did.js finds it with require('./keo-pq.js') at the moment a log shows post-quantum material, so it must sit beside keo-did.js; it needs keo-pqsig.js beside it too. Only the CHECKING functions are used here (the host never makes a key or a signature). Do not edit here: change it in keowebputer and copy again. tests/vendor.test.js checks the hash, and the copy in keowebputer too when KEO_REPO names it."
+  },
+  "keo-pqsig.js": {
+    "from": "keowebputer shell/keo-pqsig.js",
+    "keowebputerCommit": "f4acc49",
+    "sha256": "18d952bdea0a2390ff291ada96a906d3fd83a31d345e0ac7ff0c073f571255fb",
+    "note": "Copied byte for byte: the vendored ML-DSA-44 library (a bundle of third-party code built by keowebputer extension/vendor-pqsig.js). Loaded only by keo-pq.js. Do not edit here: change it in keowebputer and copy again. tests/vendor.test.js checks the hash, and the copy in keowebputer too when KEO_REPO names it."
   }
 }
