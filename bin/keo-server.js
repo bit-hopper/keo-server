@@ -12,6 +12,10 @@
 //   was stopped, the proof of the two histories is printed (or saved to <file>) first. Safe while the host runs; it makes no copy by itself.
 // node bin/keo-server.js admin-code --data <folder>
 //   make a new one-time code for naming the host's owner (only while it has none; the host also prints one each time it starts without an owner).
+// node bin/keo-server.js recover-owner --data <folder> [--yes]
+//   THE LAST RESORT when every owner's identity is lost: takes EVERY owner off the host (the admins stay) and makes a new one-time code for naming a new owner.
+//   Without --yes it only says what it would do and changes nothing. Run it on the machine that holds the data folder; safe while the host runs.
+//   The normal protection is a second owner (an owner makes one with the `add-owner` call): use this only when there is none.
 // A real host is reached over https on the standard port; this program speaks plain http and expects that proxy.
 const fs = require('fs'), path = require('path');
 const args = process.argv.slice(2), get = (k) => { const i = args.indexOf(k); return i >= 0 ? args[i + 1] : undefined; };
@@ -33,12 +37,32 @@ if (args[0] === 'admin-code') {
   const { Store } = require('../lib/store.js'), { makeAdmin } = require('../lib/admin.js');
   const store = new Store(path.join(dataDir, 'host.sqlite'));
   const code = makeAdmin({ store, clock: Date.now }).issueCode(); store.close();
-  if (!code) { console.error('This host already has an owner, so it makes no code.'); process.exit(1); }
+  if (!code) { console.error('This host already has an owner, so it makes no code. If every owner is lost, "recover-owner" is the last resort.'); process.exit(1); }
   console.log(CODE_NOTE + code + '\nA code made before this one no longer works.');
   process.exit(0);
 }
+if (args[0] === 'recover-owner') {
+  const usage = 'usage: node bin/keo-server.js recover-owner --data <folder of an existing host> [--yes]';
+  if (!dataDir || !fs.existsSync(path.join(dataDir, 'host.sqlite'))) { console.error(usage); process.exit(2); }
+  const { Store } = require('../lib/store.js'), { makeAdmin } = require('../lib/admin.js');
+  const store = new Store(path.join(dataDir, 'host.sqlite'));
+  const owners = store.owners();
+  if (!owners.length) { store.close(); console.error('This host has no owner, so there is nobody to take off. "admin-code" makes the code that names one.'); process.exit(1); }
+  const list = owners.map((o) => '  ' + o.did + '  (owner since ' + new Date(o.added).toISOString() + ')').join('\n');
+  if (!args.includes('--yes')) {
+    store.close();
+    console.error('WARNING: this takes the owner of this host off. It would remove:\n' + list + '\nThey lose every owner power at once: they can no longer change the admins, the registration policy or the listing. The admins stay.\n' +
+      'Use it only when no owner can sign in any more and no other owner can take them off. Nothing was changed. To go on, run it again with --yes.');
+    process.exit(2);
+  }
+  const r = makeAdmin({ store, clock: Date.now }).recoverOwner(); store.close();
+  if (!r) { console.error('This host no longer has an owner (somebody took them off just now). Nothing more was changed.'); process.exit(1); }
+  console.error('WARNING: the owner of this host was taken off. Removed:\n' + r.removed.map((d) => '  ' + d).join('\n') + '\nThe host is now claimed by whoever presents the code below to it, so keep it to yourself.');
+  console.log(CODE_NOTE + r.code + '\nA code made before this one no longer works.');
+  process.exit(0);
+}
 const { start } = require('../lib/server.js');
-if (!dataDir) { console.error('usage: node bin/keo-server.js --data <folder> --host <name> [--port <n>] [--bind <address>] [--dev] [--trust-proxy]\n       node bin/keo-server.js forget-copy --data <folder> --host <home host> --name <constellation> [--save <file>]\n       node bin/keo-server.js admin-code --data <folder>'); process.exit(2); }
+if (!dataDir) { console.error('usage: node bin/keo-server.js --data <folder> --host <name> [--port <n>] [--bind <address>] [--dev] [--trust-proxy]\n       node bin/keo-server.js forget-copy --data <folder> --host <home host> --name <constellation> [--save <file>]\n       node bin/keo-server.js admin-code --data <folder>\n       node bin/keo-server.js recover-owner --data <folder> [--yes]'); process.exit(2); }
 let relay;
 if (get('--relay-secret') || get('--relay-url')) {
   if (!get('--relay-secret') || !get('--relay-url') || !fs.existsSync(get('--relay-secret'))) { console.error('--relay-secret <an existing file> and --relay-url <address> go together'); process.exit(2); }

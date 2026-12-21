@@ -216,7 +216,6 @@ const M = [
   ["admin.js", "if (store.nameKeptFor(h.name, h.target)) return fail(409", "if (false) return fail(409", "admin: one name can be approved for two people"],
   ["admin.js", "if (op.role && !(role && RANK[role] >= RANK[op.role]))", "if (false)", "admin: anybody may do anything"],
   ["admin.js", "const RANK = { admin: 1, owner: 2 };", "const RANK = { admin: 2, owner: 2 };", "admin: an admin may do what only the owner may"],
-  ["admin.js", "if (have.role === 'owner') return fail(422, 'The owner cannot be removed.');", "", "admin: the owner can be removed"],
   ["admin.js", "if (store.countAdmins() >= MAX_ADMINS) return fail", "if (false) return fail", "admin: the admins are not bounded"],
   ["admin.js", "if (have) return okay({ target: t.did, role: have.role });", "", "admin: adding the owner as an admin demotes the answer"],
   ["admin.js", "if (v.time <= last) return fail(409", "if (false) return fail(409", "admin: an old write can be played over a later one"],
@@ -229,8 +228,38 @@ const M = [
   ["admin.js", "(typeof after !== 'string' || !/^[a-z0-9-]{0,32}$/.test(after) ? 'That is not a place in the list.' : null)", "(null)", "admin: a place in the list of names is not checked"],
   ["admin.js", "next: rows.length > limit ? entries[entries.length - 1].name : null });", "next: null });", "admin: the list of names has no next page"],
   ["admin.js", "if (store.hasOwner()) return fail(409, 'This host already has an owner.');\n    const norm", "const norm", "admin: a claim on a host that has an owner is judged by the database alone"],
-  ["store.js", "CREATE UNIQUE INDEX IF NOT EXISTS admins_one_owner ON admins (role) WHERE role = 'owner';", "", "admin: the database allows two owners"],
   ["store.js", "DELETE FROM admins WHERE did = ? AND role = 'admin'", "DELETE FROM admins WHERE did = ?", "admin: removing an admin may remove the owner"],
+  // host owner (2026-12-20): a second owner, and the console's last resort. A file may be 'bin/<name>' for a program in bin/.
+  ["admin.js", "if (!removed.length) return null;", "", "host-owner: a recovery on a host with no owner still makes a code and a row"],
+  ["admin.js", "const code = issueCode();\n      store.setMeta('owner-recovery'", "const code = null;\n      store.setMeta('owner-recovery'", "host-owner: a recovery makes no code"],
+  ["admin.js", "      store.setMeta('owner-recovery', JSON.stringify({ time: clock(), removed }));\n", "", "host-owner: a recovery leaves no row"],
+  ["admin.js", "return store.tx(() => {\n      const removed = store.dropAllOwners();", "return ((f) => f())(() => {\n      const removed = store.dropAllOwners();", "host-owner: a recovery is not one transaction"],
+  ["store.js", "return rows.map((r) => r.did); }\n", "return []; }\n", "host-owner: dropAllOwners reports nobody"],
+  ["store.js", "delAllOwners: q(\"DELETE FROM admins WHERE role = 'owner'\")", "delAllOwners: q(\"DELETE FROM admins\")", "host-owner: a recovery takes the admins off too"],
+  ["store.js", "delAllOwners: q(\"DELETE FROM admins WHERE role = 'owner'\")", "delAllOwners: q(\"DELETE FROM admins WHERE role = 'owner' AND did = (SELECT did FROM admins WHERE role = 'owner' ORDER BY added, did LIMIT 1)\")", "host-owner: a recovery takes only the first owner off"],
+  ["admin.js", "try { store.claimOwner(c.v.did, clock()); }", "try { store.q.putAdmin.run(c.v.did, 'owner', clock(), null); }", "host-owner: a claim skips the transaction's owner check"],
+  ["store.js", "      if (this.hasOwner()) throw Object.assign(new Error('This host already has an owner.'), { conflict: true });\n", "", "host-owner: claimOwner does not look for an owner inside the transaction"],
+  ["store.js", "      if (this.q.countOwners.get().c >= max) return 'full';\n", "", "host-owner: no cap on owners"],
+  ["store.js", "      if (have && have.role === 'owner') return 'already';\n", "", "host-owner: an owner made an owner again is counted against the cap"],
+  ["store.js", "if (have) { this.q.promoteAdmin.run(did); return 'promoted'; }", "if (have) { return 'promoted'; }", "host-owner: an admin made an owner stays an admin"],
+  ["store.js", " AND (SELECT COUNT(*) FROM admins WHERE role = 'owner') > 1\"", "\"", "host-owner: the last owner can be taken off by the store"],
+  ["store.js", "this.db.exec('DROP INDEX IF EXISTS admins_one_owner');", "", "host-owner: a host made with one owner keeps its one-owner index"],
+  ["store.js", "if (role !== 'admin') throw new Error(", "if (false) throw new Error(", "host-owner: addAdmin makes owners"],
+  ["admin.js", "OPS['add-owner'] = { role: 'owner',", "OPS['add-owner'] = { role: 'admin',", "host-owner: an admin may make an owner"],
+  ["admin.js", "if (have.role === 'owner') {\n      if (!store.removeOwner", "if (false) {\n      if (!store.removeOwner", "host-owner: an owner cannot be taken off"],
+  ["admin.js", "fail(422, 'The owner cannot be removed while nobody else is an owner. Make another owner first.')", "okay({ target: t.did, role: null })", "host-owner: taking off the last owner says it worked"],
+  ["admin.js", "const MAX_OWNERS = 3; ", "const MAX_OWNERS = 30;", "host-owner: thirty owners"],
+  ["admin.js", "if (!store.admin(t.did) && store.countAdmins() >= MAX_ADMINS) return fail(422, 'A host has at most ' + MAX_ADMINS + ' people who run it.');", "", "host-owner: the cap on people who run the host does not hold for a new owner"],
+  ["admin.js", "if (!store.admin(t.did) && store.countAdmins() >= MAX_ADMINS)", "if (store.countAdmins() >= MAX_ADMINS)", "host-owner: the cap on people who run the host stops an admin becoming an owner"],
+  ["bin/keo-server.js", "if (!args.includes('--yes')) {", "if (false) {", "host-owner: recover-owner acts without --yes"],
+  ["bin/keo-server.js", "To go on, run it again with --yes.');\n    process.exit(2);", "To go on, run it again with --yes.');\n    process.exit(0);", "host-owner: recover-owner without --yes exits with success"],
+  ["bin/keo-server.js", "console.log(CODE_NOTE + r.code", "console.error(CODE_NOTE + r.code", "host-owner: recover-owner prints the code on the error output"],
+  ["bin/keo-server.js", "if (!owners.length) {", "if (false) {", "host-owner: recover-owner on a host with no owner goes on"],
+  ["bin/keo-server.js", "console.error('WARNING: the owner of this host was taken off.", "console.error('The owner of this host was taken off.", "host-owner: recover-owner --yes prints no warning"],
+  ["bin/keo-server.js", "r.removed.map((d) => '  ' + d)", "r.removed.map((d) => '  ')", "host-owner: recover-owner --yes does not name who was taken off"],
+  ["bin/keo-server.js", "const list = owners.map((o) => '  ' + o.did + '  (owner since '", "const list = owners.slice(0, 1).map((o) => '  ' + o.did + '  (owner since '", "host-owner: the dry run names only the first owner"],
+  ["bin/keo-server.js", "if (!dataDir || !fs.existsSync(path.join(dataDir, 'host.sqlite'))) { console.error(usage);", "if (!dataDir) { console.error(usage);", "host-owner: recover-owner on a folder with no host goes on"],
+  ["bin/keo-server.js", " If every owner is lost, \"recover-owner\" is the last resort.", "", "host-owner: admin-code does not point to the last resort"],
   ["store.js", "WHERE name = ? AND status = 'approved' AND did != ?", "WHERE name = ? AND did != ?", "admin: a name asked for (not approved) is kept from others"],
   ["store.js", "ON CONFLICT(did) DO UPDATE SET name = excluded.name, status = 'pending', time", "ON CONFLICT(did) DO UPDATE SET name = excluded.name, time", "admin: a new request keeps the old answer"],
   ["server.js", "if (!(existing && existing.did === did && existing.status === 'active')) { const a = admin.admission(name, did); if (a) return a; }", "{ const a = admin.admission(name, did); if (a) return a; }", "admin: a person who holds a name is held up when refreshing it"],
@@ -294,7 +323,7 @@ const only = process.argv[5] ? new RegExp(process.argv[5]) : null;
 for (const [file, from, to, name] of M) {
   if (only && !only.test(file + ' ' + name)) continue;
   copyRepo();
-  const p = path.join(work, 'lib', file); let s = fs.readFileSync(p, 'utf8');
+  const p = path.join(work, file.startsWith('bin/') ? '' : 'lib', file); let s = fs.readFileSync(p, 'utf8');
   const n = s.split(from).length - 1;
   if (n !== 1) { console.log('SETUP ERROR (' + n + ' matches): ' + name); missed.push(name + ' [setup]'); continue; }
   fs.writeFileSync(p, s.replace(from, () => to));

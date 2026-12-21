@@ -81,10 +81,12 @@ const BIN = path.join(__dirname, '..', 'bin', 'keo-server.js');
     ok('two people presenting the right code at once: exactly one is the owner', rs.map((q) => q.status).sort().join() === '200,409' && hostB.store.admins().length === 1 && hostB.store.admins()[0].role === 'owner', rs.map((q) => q.text).join(' '));
     // ANOTHER PROCESS on the same file got in between the check and the write: simulated here by the check saying "no owner" once (the database's own rule then refuses)
     const z = await person(); hostB.store.setMeta('admin-code', JSON.stringify({ hash: adm.hashCode(adm.normalizeCode(hostB.adminCode)), time: clock }));
-    hostB.store.hasOwner = () => false;
+    // (the claim's own early look says "no owner" once; the check made inside the write's transaction is the real one and sees the owner)
+    const realHas = hostB.store.hasOwner.bind(hostB.store); let lied = false;
+    hostB.store.hasOwner = () => { if (!lied) { lied = true; return false; } return realHas(); };
     const late = await ask(z, 'claim', { code: hostB.adminCode });
     delete hostB.store.hasOwner;
-    ok('a claim that loses to another process by the database\'s rule is refused in words, not an error', late.status === 409 && /already has an owner/.test(late.json.error) && !hostB.store.admin(z.did) && hostB.store.admins().length === 1, late.text);
+    ok('a claim that loses to another process by the database\'s rule is refused in words, not an error', lied && late.status === 409 && /already has an owner/.test(late.json.error) && !hostB.store.admin(z.did) && hostB.store.admins().length === 1, late.text);
     await hostB.close(); H = saved; }
 
   // ================================================================================================================
@@ -384,9 +386,9 @@ const BIN = path.join(__dirname, '..', 'bin', 'keo-server.js');
     d.close();
     const s = new Store(old);
     ok('a database from before this has no owner and no requests, and works', s.hasOwner() === false && s.admins().length === 0 && s.countRequests() === 0 && s.handlesAfter('', 10).length === 0);
-    s.addAdmin('did:keo:one', 'owner', 1, null);
-    let two = false; try { s.addAdmin('did:keo:two', 'owner', 2, null); } catch (e) { two = !!e.conflict; }
-    ok('the database refuses a second owner (also from another process)', two && s.admins().length === 1);
+    s.claimOwner('did:keo:one', 1);
+    let two = false; try { s.claimOwner('did:keo:two', 2); } catch (e) { two = !!e.conflict; }
+    ok('a claim is refused once there is an owner (the check is made inside the write\'s transaction; tests/host-owner.test.js also has a second connection)', two && s.admins().length === 1);
     let same = false; try { s.addAdmin('did:keo:one', 'admin', 3, null); } catch (e) { same = !!e.conflict; }
     ok('...and the same identity twice', same);
     ok('removing an owner by the plain remove does nothing', s.removeAdmin('did:keo:one') === false && s.hasOwner());
