@@ -458,6 +458,64 @@ const M = [
   ["server.js", "manifest: sp ? sp.manifest : null", "manifest: null", "page routes: the manifest is never drawn"],
   ["server.js", "did: idr.record.attestation.did, base, manifest", "did: '', base, manifest", "page routes: no identity in the page"],
   ["publish.js", "try { return { seq: live.seq, manifest: M.check(live.msg.hello.manifest) }; } catch (e) { return null; }", "return { seq: live.seq, manifest: live.msg.hello.manifest };", "page read: the stored manifest is not judged again"],
+  // "Check it yourself" (2026-12-23): lib/check.js, lib/check-client.js, their routes, the link on the page and the wrapper of statement.js. Run only these, with the other test files left out:
+  //   BREAKAGE_SKIP=admin,clog,cxlog,cxstate,epoch,federation,handles,limits,listing,mailkey,member,names,netguard,owners,page,pq,process,publish,push,relay,robust,room,scale,server,session,shell,statement,vendor,host-owner,rooms KEO_PLAYWRIGHT_DIR=<playwright folder> node tools/breakage.js . <work> <keowebputer> "check"
+  ["check.js", "script-src 'self'; connect-src", "connect-src", "check page: no script-src (scripts could not run)"],
+  ["check.js", "connect-src 'self'; style-src", "style-src", "check page: no connect-src"],
+  ["check.js", "const CSP = \"default-src 'none'; script-src", "const CSP = \"default-src *; script-src", "check page: default-src open to every address"],
+  ["check.js", "; frame-ancestors 'none'\";", "\";", "check page: may be framed"],
+  ["check.js", "['keo-pqsig.js', '../vendor/keo-pqsig.js'], ['keo-pq.js', '../vendor/keo-pq.js'],", "['keo-pq.js', '../vendor/keo-pq.js'], ['keo-pqsig.js', '../vendor/keo-pqsig.js'],", "check files: loaded in an order that cannot work"],
+  ["check.js", "'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'no-cache'", "'Cache-Control': 'no-cache'", "check files: may be sniffed"],
+  ["check.js", "'Cache-Control': 'no-cache', 'Vary'", "'Cache-Control': 'public, max-age=31536000, immutable', 'Vary'", "check files: kept for a year"],
+  ["check.js", "if (String(ifNoneMatch || '') === f.etag)", "if (false)", "check files: no 304"],
+  ["check.js", "const gz = /\\bgzip\\b/.test(String(acceptEncoding || ''));", "const gz = true;", "check files: always gzipped"],
+  ["check.js", "'Content-Type': 'text/javascript; charset=utf-8'", "'Content-Type': 'text/plain; charset=utf-8'", "check files: served as text"],
+  ["check.js", "gz: zlib.gzipSync(raw)", "gz: raw", "check files: the gzip copy is not gzip"],
+  ["check.js", "const f = FILES.get(served);\n  if (!f) return null;", "const f = FILES.get(served) || FILES.values().next().value;", "check files: an unknown file is not refused"],
+  ["check.js", "const name = esc(o.name), base", "const name = String(o.name), base", "check page: the name is not escaped"],
+  ["check.js", "data-hello=\"' + HELLO_KEYS.join(' ')", "data-hello=\"' + HELLO_KEYS.slice(1).join(' ')", "check page: the statement keys given to the glue are short"],
+  ["check.js", "const back = base || '/';", "const back = base + '/';", "check page: the back link has a slash the host does not answer"],
+  ["check.js", "data-state=\"running\" hidden aria-live", "data-state=\"running\" aria-live", "check page: the result is shown before anything is pressed"],
+  ["check.js", "LOAD.concat([GLUE]).map((f) => '<a href", "LOAD.map((f) => '<a href", "check page: the glue is not in the list of files"],
+  ["check.js", "(LOAD.length + 1) + ' small files", "LOAD.length + ' small files", "check page: the count of files is one short"],
+  ["check.js", "<li data-step=\"known\" data-ok=\"pending\" hidden>", "<li data-step=\"known\" data-ok=\"pending\">", "check page: the identity-you-gave step is shown when nothing was typed"],
+  ["check.js", "'</ol><div id=\"keo-details\" hidden>", "'</ol><div id=\"keo-details\">", "check page: empty details are shown"],
+  ["check.js", "  'It does not compare the page the host drew with the signed words. The signed words are listed for you to read against the page.',\n", "", "check page: the limit about the drawn page is left out"],
+  ["check.js", "<noscript><p class=\"hint\">This check needs scripts, which your browser has switched off.</p></noscript>", "", "check page: no word for a browser with scripts off"],
+  ["server.js", "'Content-Security-Policy': check.CSP, 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer', 'Cache-Control': 'no-store' }", "'Content-Security-Policy': page.CSP, 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer', 'Cache-Control': 'no-store' }", "check route: served with the person's page policy"],
+  ["server.js", "'Content-Security-Policy': check.CSP, 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer', 'Cache-Control': 'no-store' }", "'Content-Security-Policy': check.CSP, 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer' }", "check route: the page may be kept"],
+  ["server.js", "return res.end(check.html({ name, host, base }));", "return res.end(check.html({ name, host, base: '' }));", "check route: the page is told the wrong base"],
+  ["server.js", "if (sub === 'check') return checkPage(res, pn, base);\n", "", "check route: no checker for either form"],
+  ["server.js", "(manifest|banner\\.svg|check)|pieces", "(manifest|banner\\.svg)|pieces", "check route: no /check on name.host"],
+  ["server.js", "(manifest|banner\\.svg|check)|\\/pieces", "(manifest|banner\\.svg)|\\/pieces", "check route: no /@name/check"],
+  ["server.js", "return checkFile(req, res, m[1]);\n      if (req.method === 'GET' && p === '/.well-known/keo/id') return send(res, 200, idr);", "if (false) return checkFile(req, res, m[1]);\n      if (req.method === 'GET' && p === '/.well-known/keo/id') return send(res, 200, idr);", "check route: no files on name.host"],
+  ["server.js", "return checkFile(req, res, m[1]);\n    if (req.method === 'GET' && p === '/.well-known/keo/host.json')", "if (false) return checkFile(req, res, m[1]);\n    if (req.method === 'GET' && p === '/.well-known/keo/host.json')", "check route: no files on the host's own address"],
+  ["server.js", "const f = check.file(served, req.headers['accept-encoding'], req.headers['if-none-match']);", "const f = check.file(served, undefined, undefined);", "check route: the request's encoding and ETag are ignored"],
+  ["page.js", "if (o.manifest) foot += '<p class=\"verify\">", "if (false) foot += '<p class=\"verify\">", "page: no Check it yourself link"],
+  ["page.js", "href=\"' + esc(base + '/check') + '\">Check it yourself", "href=\"' + esc('/check') + '\">Check it yourself", "page: the link ignores where the name's page is"],
+  ["page.js", "Opens a page that runs code in your browser to check", "Opens a page to check", "page: the link does not say it runs code"],
+  ["page.js", "const CSP = \"default-src 'none'; style-src", "const CSP = \"default-src 'none'; script-src 'self'; style-src", "page: the person's page allows scripts"],
+  ["statement.js", "else root.keoStatement = factory(root.keoDid);", "else root.keoStat = factory(root.keoDid);", "statement: not loadable in a browser"],
+  ["publish.js", "module.exports = { makePublish, PURPOSE, HELLO_KEYS,", "module.exports = { makePublish, PURPOSE,", "publish: the statement keys are not exported to the check page"],
+  ["check-client.js", "if (m.seq !== j.seq) throw", "if (false) throw", "glue: a number the host misstates is accepted"],
+  ["check-client.js", "if (m.did !== v.did) throw", "if (false) throw", "glue: a manifest of another identity is accepted"],
+  ["check-client.js", "if (h.name !== name) throw", "if (false) throw", "glue: a statement for another name is accepted"],
+  ["check-client.js", "if (HELLO_KEYS.indexOf(k) < 0) throw", "if (false) throw", "glue: a statement that says more is accepted"],
+  ["check-client.js", "if (a.did !== v.did) throw", "if (false) throw", "glue: another identity shown by the host is accepted"],
+  ["check-client.js", "try { M.verifyPiece(it, new Uint8Array(buf)); }", "try { }", "glue: pictures are not checked"],
+  ["check-client.js", "if (r.status !== 200) throw Fail('pieces'", "if (false) throw Fail('pieces'", "glue: a picture the host does not give is not told apart"],
+  ["check-client.js", "if (r.status === 404) throw Nothing();", "", "glue: nothing published is an error"],
+  ["check-client.js", "{ audience: audience(), purposes: [M.PURPOSE], now: t, received: t }", "{ audience: audience(), purposes: [M.PURPOSE], now: Date.now(), received: Date.now() }", "glue: judged as of now, not as of when it was signed"],
+  ["check-client.js", "if (base) return location.origin;", "if (false) return location.origin;", "glue: the host's own address is always worked out one label up"],
+  ["check-client.js", "location.host.replace(/^[^.]+\\./, '')", "location.host", "glue: on name.host the audience is the page's own address"],
+  ["check-client.js", "var typed = known.value.trim();", "var typed = known.value;", "glue: spaces round a typed identity count"],
+  ["check-client.js", "if (!(window.crypto && window.crypto.subtle)) throw Could(", "if (false) throw Could(", "glue: no cryptography is not told apart"],
+  ["check-client.js", "var state = e.nothing ? 'nothing' : e.could ? 'could-not' : 'failed';", "var state = e.nothing ? 'nothing' : 'failed';", "glue: a host failing is called a failed check"],
+  ["check-client.js", "else if (seen && steps[k].getAttribute('data-ok') === 'pending') steps[k].setAttribute('data-ok', 'skipped');", "", "glue: the steps after a failure are not marked"],
+  ["check-client.js", "{ credentials: 'omit', cache: 'no-store', redirect: 'error' }", "{ credentials: 'omit', cache: 'no-store' }", "glue: a redirect is followed"],
+  ["check-client.js", "{ credentials: 'omit', cache: 'no-store', redirect: 'error' }", "{ cache: 'no-store', redirect: 'error' }", "glue: requests may carry cookies"],
+  ["check-client.js", "steps.known.hidden = !typed;", "steps.known.hidden = false;", "glue: the identity step is shown with nothing typed"],
+  ["check-client.js", "k.className = 'k'; t.className = 'v'; k.textContent = p[0]; t.textContent = p[1];", "k.className = 'k'; t.className = 'v'; k.textContent = p[0]; t.innerHTML = p[1];", "glue: signed words put in as markup"],
 ];
 const copyRepo = () => { fs.rmSync(work, { recursive: true, force: true }); fs.mkdirSync(work, { recursive: true }); for (const d of ['lib', 'tests', 'vendor', 'bin']) fs.cpSync(path.join(src, d), path.join(work, d), { recursive: true }); };
 const runSuite = () => spawnSync(process.execPath, ['--no-warnings', path.join(work, 'tests', 'run-all.js')], { env: Object.assign({}, process.env, { KEO_REPO: ext, KEO_SKIP: process.env.BREAKAGE_SKIP || 'scale' }), encoding: 'utf8', timeout: Number(process.env.BREAKAGE_TIMEOUT_MS) || 240000 });
@@ -466,10 +524,11 @@ if (base.status !== 0) { console.log('BASELINE FAILS: the unmutated copy does no
 console.log('baseline (unmutated copy) passes: ' + /(\d+) checks in/.exec(base.stdout)[0]);
 let caught = 0, ran = 0; const missed = [];
 const only = process.argv[5] ? new RegExp(process.argv[5]) : null;
-for (const [file, from, to, name] of M) {
+for (const [file, from0, to0, name] of M) {
   if (only && !only.test(file + ' ' + name)) continue;
   copyRepo();
   const p = path.join(work, file.startsWith('bin/') ? '' : 'lib', file); let s = fs.readFileSync(p, 'utf8');
+  const crlf = s.includes('\r\n'), fix = (t) => (crlf ? t.replace(/\r?\n/g, '\r\n') : t), from = fix(from0), to = fix(to0);   // the sources use CRLF: a pattern of several lines is written with plain line feeds
   const n = s.split(from).length - 1;
   if (n !== 1) { console.log('SETUP ERROR (' + n + ' matches): ' + name); missed.push(name + ' [setup]'); continue; }
   fs.writeFileSync(p, s.replace(from, () => to));

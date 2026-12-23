@@ -21,10 +21,11 @@ function png(w, h, fn) {
 const dataUrl = (mime, b) => 'data:' + mime + ';base64,' + Buffer.from(b).toString('base64');
 
 // -> { H, call, claim, publishPage, person, clock }
-async function kit(dir) {
+// extra: more options for the host (for example { port, host } to give it a name with dots)
+async function kit(dir, extra) {
   fs.mkdirSync(dir, { recursive: true });
-  let clock = Date.now();
-  const H = await start({ dataDir: dir, dev: true, now: () => clock });
+  let clock = (extra && extra.startAt) || Date.now();      // extra.startAt: the host's clock starts then (to make a page that was signed long ago)
+  const H = await start(Object.assign({ dataDir: dir, dev: true, now: () => clock }, extra, { startAt: undefined }));
   const call = async (method, p, o) => {
     o = o || {};
     const r = await fetch(H.url + p, { method, headers: o.headers, body: o.raw !== undefined ? o.raw : o.body !== undefined ? JSON.stringify(o.body) : undefined });
