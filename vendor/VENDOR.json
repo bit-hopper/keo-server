@@ -34,5 +34,29 @@
     "keowebputerCommit": "f4acc49",
     "sha256": "18d952bdea0a2390ff291ada96a906d3fd83a31d345e0ac7ff0c073f571255fb",
     "note": "Copied byte for byte: the vendored ML-DSA-44 library (a bundle of third-party code built by keowebputer extension/vendor-pqsig.js). Loaded only by keo-pq.js. Do not edit here: change it in keowebputer and copy again. tests/vendor.test.js checks the hash, and the copy in keowebputer too when KEO_REPO names it."
+  },
+  "keo-manifest.js": {
+    "from": "keowebputer shell/keo-manifest.js",
+    "keowebputerCommit": "a09b05d",
+    "sha256": "d228045a63359d96fb409b94ec5d47144d20fa46da0ee7aa34923668c8e4b160",
+    "note": "Copied byte for byte. The manifest of public items a person publishes (P-0 of publishing a homestar). The host uses check, parse, bytes, pieces, missing, verifyPiece and PURPOSE only: it never builds one. It loads keo-profile.js, keo-badges.js and keo-sha256.js from beside it, so those three are vendored too. Do not edit here: change it in keowebputer and copy again. tests/vendor.test.js checks the hash, and the copy in keowebputer too when KEO_REPO names it."
+  },
+  "keo-profile.js": {
+    "from": "keowebputer shell/keo-profile.js",
+    "keowebputerCommit": "a09b05d",
+    "sha256": "a082caecebc6afaedb6989701123995afef0a79dd227d62c6b02e554440f03cc",
+    "note": "Copied byte for byte. Loaded only by keo-manifest.js, for the profile field limits (LIMITS); the host never opens a profile store, and the store code in this file is not run here. Do not edit here: change it in keowebputer and copy again. tests/vendor.test.js checks the hash, and the copy in keowebputer too when KEO_REPO names it."
+  },
+  "keo-badges.js": {
+    "from": "keowebputer shell/keo-badges.js",
+    "keowebputerCommit": "a09b05d",
+    "sha256": "556066d1ef0606126f11ac17cbfd8f3a35c36082a7f6f479548a233ac3230372",
+    "note": "Copied byte for byte. Loaded only by keo-manifest.js, for the badge rules (clean, LIMITS); the host never opens a badge store, and the store code in this file is not run here. Do not edit here: change it in keowebputer and copy again. tests/vendor.test.js checks the hash, and the copy in keowebputer too when KEO_REPO names it."
+  },
+  "keo-sha256.js": {
+    "from": "keowebputer shell/keo-sha256.js",
+    "keowebputerCommit": "a09b05d",
+    "sha256": "8439e916bdcf2ed194e92a9cb760add94f255d2a6c84adc58e429f68bf8763ea",
+    "note": "Copied byte for byte. Loaded only by keo-manifest.js, to name a picture by the hash of its bytes. Do not edit here: change it in keowebputer and copy again. tests/vendor.test.js checks the hash, and the copy in keowebputer too when KEO_REPO names it."
   }
 }
