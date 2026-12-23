@@ -67,11 +67,11 @@ const KB = 1024;
   r = await claim(alice, 'alice');
   ok('alice claims her name', r.status === 200 && r.json.ok, r.text);
   r = await call('GET', '/@alice');
-  ok('her page is the stub, with no script allowed', r.status === 200 && /alice@/.test(r.text) && /default-src 'none'/.test(r.headers.get('content-security-policy')) && r.headers.get('x-content-type-options') === 'nosniff', r.text);
+  ok('her page, with nothing published, says so and allows no script', r.status === 200 && /alice@/.test(r.text) && /Nothing is published here yet/.test(r.text) && !/<script/i.test(r.text) && /default-src 'none'/.test(r.headers.get('content-security-policy')) && !/script-src/.test(r.headers.get('content-security-policy')) && r.headers.get('x-content-type-options') === 'nosniff', r.text.slice(0, 200));
   const wr = await call('GET', '/@alice');
   // fetch may not set a Host header, so this one goes by node:http
   const viaHost = await new Promise((res) => { http.get({ host: '127.0.0.1', port: H.port, path: '/', headers: { host: 'alice.' + H.host } }, (rs) => { let t = ''; rs.on('data', (c) => { t += c; }); rs.on('end', () => res({ status: rs.statusCode, text: t })); }); });
-  ok('the stub at /@alice is the very text name.<host> serves', viaHost.status === 200 && viaHost.text === wr.text && wr.text.length > 40, viaHost.status + ' ' + viaHost.text.slice(0, 80));
+  ok('the page at /@alice is the very page name.<host> serves, but for where its own pictures are', viaHost.status === 200 && viaHost.text === wr.text.split('/@alice/').join('/') && wr.text.length > 40, viaHost.status + ' ' + viaHost.text.slice(0, 80));
   ok('a capital in the address finds the same page', (await call('GET', '/@Alice')).text === wr.text);
   r = await call('GET', '/@alice/manifest');
   ok('nothing is published yet: the manifest is a 404 in words', r.status === 404 && /Nothing is published/.test(r.json.error), r.text);
@@ -183,7 +183,7 @@ const KB = 1024;
   ok('the banner (two chunks) is whole and is a png', r.status === 200 && r.headers.get('content-type') === 'image/png' && sameBytes(new Uint8Array(await r.res.arrayBuffer()), ban));
   ok('a hash the manifest does not name is a 404', (await call('GET', '/@alice/pieces/' + 'a'.repeat(64))).status === 404);
   ok('a path that is not a piece\'s name is a 404', (await call('GET', '/@alice/pieces/' + hPic.slice(1))).status === 404 && (await call('GET', '/@alice/other')).status === 404);
-  ok('the stub page still says nothing of what she published', !/hello/.test((await call('GET', '/@alice')).text));
+  ok('her page now shows what she published: the words, and the picture and banner as her own pieces', await (async () => { const t = (await call('GET', '/@alice')).text; return /hello/.test(t) && t.indexOf('src="/@alice/pieces/' + hPic + '"') > 0 && t.indexOf('src="/@alice/pieces/' + hBan + '"') > 0; })());
 
   // ================================================================================================================
   // 5. A new manifest: the old one is served until the new one is whole; what the new one does not name is dropped

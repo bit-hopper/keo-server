@@ -1,0 +1,275 @@
+'use strict';
+// The page a visitor sees at host/@name and name.host (lib/page.js, drawn by lib/server.js): what is written into it and what is never written, the two default
+// pictures (the contour banner and the blockie), and the routes, on a real host on a loopback port with a person who published through the real routes
+// (tests/helpers/pagekit.js). One machine, no browser (tests/page-browser.test.js looks at it in one); the person is imitated, no passkey.
+// KEO_REPO=<the extension repository> also compares the blockie with the kernel's own code, which that repository holds.
+const fs = require('fs'), path = require('path'), http = require('http'), zlib = require('zlib');
+const { ok, done } = require('./helpers/check.js');
+const page = require('../lib/page.js');
+const M = require('../vendor/keo-manifest.js');
+const { makePublish } = require('../lib/publish.js');
+const { kit, richInput, png, dataUrl } = require('./helpers/pagekit.js');
+
+const SEC = 1000;
+// every tag and attribute a page may hold; anything else in the text of a page is something the data got in
+const TAGS = new Set(['html', 'head', 'meta', 'title', 'style', 'body', 'main', 'div', 'img', 'span', 'h1', 'h2', 'p', 'a', 'svg', 'path', 'rect', 'g', 'section', 'ul', 'li', 'code']);
+const ATTRS = new Set(['lang', 'charset', 'name', 'content', 'class', 'src', 'alt', 'href', 'rel', 'target', 'style', 'title', 'role', 'aria-label', 'aria-hidden', 'xmlns', 'viewBox', 'width', 'height', 'fill', 'd', 'x', 'y', 'stroke', 'stroke-opacity', 'stroke-width', 'stroke-linecap', 'stroke-linejoin', 'shape-rendering', 'preserveAspectRatio', 'fill-opacity']);
+function strays(html) {
+  const bad = [];
+  const body = html.replace(/^<!doctype html>/i, '').replace(/<style>[\s\S]*?<\/style>/, '<style></style>');
+  const re = /<\/?([a-zA-Z][a-zA-Z0-9-]*)((?:\s+[^\s=>\/"]+(?:="[^"]*")?)*)\s*\/?>/g;
+  let m, last = 0;
+  while ((m = re.exec(body))) {
+    if (body.slice(last, m.index).indexOf('<') >= 0) bad.push('a < outside a tag: ' + body.slice(last, m.index).slice(0, 60));
+    last = re.lastIndex;
+    if (!TAGS.has(m[1].toLowerCase())) bad.push('tag ' + m[1]);
+    const ar = /\s+([^\s=>\/"]+)(?:="[^"]*")?/g; let am;
+    while ((am = ar.exec(m[2]))) if (!ATTRS.has(am[1])) bad.push('attribute ' + am[1]);
+  }
+  if (body.slice(last).indexOf('<') >= 0) bad.push('a < in the tail');
+  return bad;
+}
+const decode = (s) => s.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&');
+const mk = (items, seq) => M.check({ v: 1, did: 'did:keo:test', seq: seq || 1, time: '2026-12-23T10:00:00.000Z', items });
+const f = (id, value) => ({ kind: 'field', id, value });
+
+(async () => {
+  setTimeout(() => { console.error('FAIL the page test did not finish within 120 s (a request or a wait hung)'); process.exit(1); }, 120 * SEC).unref();
+  // ================================================================================================================
+  // 1. What is written into a page
+  // ================================================================================================================
+  const base = { name: 'bell', host: 'keo.example', did: 'did:keo:abc', base: '/@bell' };
+  let h = page.render(Object.assign({ manifest: null }, base));
+  ok('nothing published: the page says so and holds the name, the address and the identity', /Nothing is published here yet/.test(h) && /<h1>bell<\/h1>/.test(h) && /bell@keo\.example/.test(h) && /did:keo:abc/.test(h) && !/number \d/.test(h));
+  ok('...with the default banner and a drawn round picture, no manifest link', /src="\/@bell\/banner\.svg"/.test(h) && /<div class="avatar"><svg/.test(h) && !/\/manifest/.test(h));
+  ok('...and the same text on name.<host> but for where its own pictures are', page.render(Object.assign({ manifest: null }, base, { base: '' })).indexOf('src="/banner.svg"') > 0);
+  ok('a page holds no script and nothing from outside: no script tag, no link tag, no frame, no form, no address that is not the host\'s own', !/<script|<link|<iframe|<form|<object|<embed/i.test(h) && !/(src|href)="https?:/i.test(h) && strays(h).length === 0, strays(h).join('; '));
+  ok('the policy allows no script, no frame, no form, no base and only the host\'s own pictures', page.CSP === "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
+
+  const rich = M.check(M.build({ did: 'did:keo:abc', seq: 4, time: '2026-12-23T10:00:00.000Z', profile: { payload: richInput().payload, visibility: richInput().visibility }, badges: richInput().badges }).manifest);
+  h = page.render(Object.assign({ manifest: rich }, base));
+  ok('a full manifest: the name, the address with the pronouns, the bio with its line break', /<h1>Bell<\/h1>/.test(h) && /bell@keo\.example · she\/her/.test(h) && /<p class="bio">artist\nmakes small loud things<\/p>/.test(h));
+  ok('...the picture and the banner as the person\'s own pieces, named by their hash', h.indexOf('src="/@bell/pieces/' + rich.items.find((i) => i.kind === 'banner').hash + '"') > 0 && h.indexOf('src="/@bell/pieces/' + rich.items.find((i) => i.kind === 'picture').hash + '"') > 0 && !/banner\.svg/.test(h));
+  const names = (h.match(/aria-label="[^"]*"/g) || []).map((s) => decode(s.slice(12, -1)));
+  ok('...seven badges, in the order of the manifest, each named in full', JSON.stringify(names) === JSON.stringify(['San Francisco, CA', 'Caltrain Express', 'BART Orange Line', '72', 'Valkyries', 'Mission High', 'Mission Library']), JSON.stringify(names));
+  ok('...badge colours from the manifest, the agency segment, the team crest with its letters, the stamp\'s tilt', /background:#A6192E;color:#FFFFFF/.test(h) && /class="ag">Caltrain/.test(h) && /class="crest" style="background:#1A1A1A;color:#B19CD9">GSV/.test(h) && /class="b stamp"[^>]*rotate\((-6|5)deg\)/.test(h));
+  ok('...the status, the three signs, the links (two), the account and the wallet as chips', /Booked/.test(h) && /☉ ♍︎ Virgo/.test(h) && /☽ ♏︎ Scorpio/.test(h) && /↑ ♌︎ Leo/.test(h) && /↗ My site/.test(h) && /↗ example\.net\/shop\//.test(h) && /↗ github/.test(h) && /Wallet 0xab12…ab12/.test(h));
+  ok('...every link opens in a new tab with no opener, no referrer, nofollow', (h.match(/<a class="chip"[^>]*>/g) || []).length === 3 && (h.match(/<a class="chip"[^>]*>/g) || []).every((a) => /rel="noopener noreferrer nofollow ugc" target="_blank"/.test(a)));
+  ok('...the spotlights the person named (a label and a name each), no member list', /Spotlights/.test(h) && /<span class="lab">Bestie<\/span><span>@ada@keo\.example<\/span>/.test(h) && !/orbit/i.test(h));
+  ok('...number, time, identity and the signed data link at the foot', /number 4/.test(h) && /signed 2026-12-23 10:00 UTC/.test(h) && /<code>did:keo:abc<\/code>/.test(h) && /<a href="\/@bell\/manifest">The signed data<\/a>/.test(h));
+  ok('...and again only the allowed tags and attributes', strays(h).length === 0, strays(h).join('; '));
+  ok('...the sky, the map, postcards and worlds, which no manifest holds, are not drawn', !/postcard|world|sky|map/i.test(h.replace(/<style>[\s\S]*<\/style>/, '')));
+
+  // ---- the pieces of the page that a broken line of code would leave looking nearly right
+  { const hh = page.render(Object.assign({ manifest: null }, base));
+    ok('the head asks that no address be sent on to another site, and says the page is light', /<meta name="referrer" content="no-referrer">/.test(hh) && /<meta name="color-scheme" content="light">/.test(hh) && /<meta name="viewport"/.test(hh));
+    const av = (n) => (page.render({ name: n, host: 'h', did: 'd', base: '', manifest: null }).match(/<div class="avatar">(<svg[\s\S]*?<\/svg>)<\/div>/) || [])[1];
+    ok('the blockie on the page is the one made from THE NAME (not from anything else), and two names have two', av('bell') === page.identiconSvg('bell') && av('zed') === page.identiconSvg('zed') && av('bell') !== av('zed'));
+    const tb = page.badgeHtml({ kind: 'transit', label: '72', color: '#1D4E89', textColor: '#FFFFFF' }), tl = page.badgeHtml({ kind: 'transit', label: 'Express', color: '#1D4E89', textColor: '#FFFFFF' });
+    ok('a transit line that is a number is drawn heavier than one that is a word', / num/.test(tb) && !/ num/.test(tl), tb.slice(0, 160) + ' | ' + tl.slice(0, 160));
+    // a manifest the page is given directly (not through check), to see the page's own second lock on what an account is
+    const raw = { v: 1, did: 'd', seq: 1, time: '2026-12-23T10:00:00.000Z', items: [{ kind: 'field', id: 'socialAccounts', value: [{ platform: 'a b"c', url: 'https://e.org/x' }, { platform: 'github', url: 'https://github.com/x' }] }, { kind: 'field', id: 'ethAddress', value: '0x12' }, { kind: 'field', id: 'links', value: [{ label: 'a', url: 'ftp://e.org/' }] }] };
+    const rh = page.render(Object.assign({ manifest: raw }, base));
+    ok('an account whose platform is not one plain word is not drawn, a plain one is; a wallet that is not 0x and 40 hex digits and a link that is not http(s) are not drawn', !/a b/.test(rh) && />↗ github</.test(rh) && !/Wallet/.test(rh) && !/ftp:/.test(rh), rh.match(/class="chips">[\s\S]*?<\/div>/) && rh.match(/class="chips">[\s\S]*?<\/div>/)[0].slice(0, 300));
+    // the banner: 34 levels (22 on a short one), two weights, two strengths
+    let paths = [], widths = new Set(), opac = new Set();
+    for (const n of ['p1', 'p2', 'p3', 'p4', 'p5']) { const svg = page.bannerSvg(n); paths.push((svg.match(/<path /g) || []).length); (svg.match(/stroke-width="[^"]+"/g) || []).forEach((x) => widths.add(x)); (svg.match(/stroke-opacity="[^"]+"/g) || []).forEach((x) => opac.add(x)); }
+    ok('a banner has 34 levels of lines (at least 28 of them with something to draw, never more than 34)', paths.every((c) => c >= 28 && c <= 34), paths.join(','));
+    ok('...in exactly two weights and two strengths (every fifth level heavier and stronger)', widths.size === 2 && opac.size === 2, [...widths].concat([...opac]).join(' '));
+    // the memory of made banners
+    let made = 0; const get = page.keep(3, (k) => { made++; return { k }; });
+    const x1 = get('a'), x2 = get('a'); get('b'); get('c');
+    ok('keep: the same key gives the same thing and makes it once', x1 === x2 && made === 3);
+    get('d');
+    ok('...only the newest 3 are kept: the oldest (a) is let go and made again, the others are not', (() => { const before = made; get('b'); get('c'); get('d'); const none = made === before; get('a'); return none && made === before + 1; })());
+  }
+
+  // ---- a name with nothing written: the name from the host stands in; a manifest of badges only
+  h = page.render(Object.assign({ manifest: mk([{ kind: 'badge', id: 'place01', value: { kind: 'place', label: 'Oslo' } }]) }, base));
+  ok('badges only: the host\'s name stands in for a name, no bio and no chips, and no "nothing published"', /<h1>bell<\/h1>/.test(h) && /Oslo/.test(h) && !/class="bio"|class="chips"|Nothing is published|very little/.test(h));
+  h = page.render(Object.assign({ manifest: mk([f('pronouns', 'they')]) }, base));
+  ok('a manifest that holds one small thing is a page of that thing', /bell@keo\.example · they/.test(h) && !/very little/.test(h));
+  h = page.render(Object.assign({ manifest: mk([{ kind: 'theme', id: 'home', value: 'Night' }]) }, base));
+  ok('a manifest that holds only a theme says very little is published (the theme is never drawn)', /very little/.test(h) && !/Night/.test(h));
+  h = page.render(Object.assign({ manifest: mk([f('displayName', 'x'.repeat(60)), f('links', [1, 2, 3].map((n) => ({ label: 'l' + n, url: 'https://e.org/' + n })))]) }, base));
+  ok('a name over forty characters is cut with an ellipsis, in the page and in the title', /<h1>x{39}…<\/h1>/.test(h) && /<title>x{39}… · bell@keo\.example<\/title>/.test(h));
+  ok('the links are drawn in full when there are no more than five', (h.match(/<a class="chip"/g) || []).length === 3);
+
+  // ---- hostile text: everything is text, however it looks
+  const evil = '<script>alert(1)</script><img src=x onerror=alert(1)>"\'&';
+  h = page.render(Object.assign({ manifest: mk([f('displayName', evil.slice(0, 40)), f('pronouns', '"><svg onload=alert(1)>'), f('bio', evil), { kind: 'orbit', id: 'orbit', value: { status: { label: '<b>x</b>', emoji: '' }, spotlights: [{ label: '<i>', handle: '"><a href=x>' }] } }]) }, base));
+  ok('hostile words in the name, pronouns, bio, status and spotlights are written as text', strays(h).length === 0 && !/<script|<img src=x|<svg onload|<b>x|<i>/.test(h) && h.indexOf('&lt;script&gt;alert(1)&lt;/script&gt;') > 0, strays(h).join('; '));
+  ok('...and read back they are what was written', decode(h).indexOf(evil) > 0);
+  // what the manifest file would refuse never reaches a page by this route either: a page given an object `check` did not judge
+  const crafted = { v: 1, did: 'did:keo:abc', seq: 1, time: '2026-12-23T10:00:00.000Z', items: [
+    f('links', [{ label: 'x', url: 'javascript:alert(1)' }, { label: 'y', url: 'https://ok.example/a b' }, { label: 'z', url: 'data:text/html,hi' }, { label: 'w', url: 'https://ok.example/"onmouseover="x' }]),
+    f('socialAccounts', [{ platform: 'git hub', url: 'https://github.com/x' }, { platform: 'ok', url: 'ftp://x' }]), f('ethAddress', '0xnot'),
+    { kind: 'badge', id: 'a1', value: { kind: 'transit', agency: 'A', label: 'B', color: 'red;background:url(//x)', textColor: '#GGGGGG' } },
+    { kind: 'badge', id: 'a2', value: { kind: 'team', label: 'T', abbr: '<x>', color: '#123456"', textColor: '#FFFFFF' } }] };
+  h = page.render(Object.assign({ manifest: crafted }, base));
+  ok('a page given a manifest nobody judged still refuses what is not an http(s) address, a platform, a wallet or a colour', !/javascript:|data:text|ftp:|href="https:\/\/ok\.example\/a|\sonmouseover=|url\(\/\/x|#GGGGGG|#123456"|Wallet/.test(h) && strays(h).length === 0, strays(h).join('; '));
+  ok('...the colours fall back to plain ones and the link with a quote in it is written with it escaped', /background:#6B5E8A;color:#FFFFFF/.test(h) && /href="https:\/\/ok\.example\/&quot;onmouseover=&quot;x"/.test(h));
+  ok('safeHref: http and https only, no spaces, no control characters', page.safeHref('https://a.example/x') === 'https://a.example/x' && page.safeHref('http://a.example') === 'http://a.example' && ['javascript:alert(1)', 'data:text/html,x', 'file:///etc', '//a.example', 'https://a b', 'https://a\u0001b', '', null, undefined, 'ftp://a'].every((u) => page.safeHref(u) === ''));
+
+  // ================================================================================================================
+  // 2. The two default pictures
+  // ================================================================================================================
+  const svgA = page.bannerSvg('bell');
+  ok('the banner of a name is the same every time and for any capitals, and another name has another', svgA === page.bannerSvg('bell') && svgA === page.bannerSvg('BELL') && svgA !== page.bannerSvg('belle'));
+  ok('...an SVG of its own size on the ground colour, nothing in it that runs or loads', /^<svg xmlns="http:\/\/www\.w3\.org\/2000\/svg" viewBox="0 0 1240 168"/.test(svgA) && svgA.indexOf('fill="#fffafc"') > 0 && !/<script|href=|<image|<style|onload/i.test(svgA) && svgA.length < 200 * 1024, svgA.length + ' bytes');
+  // levels in order from green (low) to blue (high): the colour of each path never goes back
+  const order = ['#27a327', '#e3a000', '#ff661c', '#ef2946', '#d822d2', '#00a1de'];
+  let sound = true, sixth = 0;
+  for (let i = 0; i < 20; i++) { const cs = (page.bannerSvg('level' + i).match(/stroke="(#[0-9a-f]{6})"/g) || []).map((s) => order.indexOf(s.slice(8, 15))); if (cs.some((c) => c < 0) || cs.some((c, k) => k && c < cs[k - 1])) sound = false; if (new Set(cs).size === 6) sixth++; }
+  ok('contour levels run green, yellow, orange, red, purple, blue and never back', sound);
+  ok('...and a banner shows all six colours (19 of 20 names or more)', sixth >= 19, sixth + ' of 20');
+  // the roundest line of 300 names, found by a second reader of the SVG text (its own shoelace and perimeter), not by the code that made it
+  const subpaths = (svg) => { const out = []; (svg.match(/ d="[^"]*"/g) || []).forEach((d) => d.slice(4, -1).split('M').filter(Boolean).forEach((sp) => { const closed = sp.endsWith('Z'); const pts = sp.replace(/Z$/, '').split('L').map((q) => q.split(' ').map(Number)); out.push({ closed, pts }); })); return out; };
+  let worst = 0, closedN = 0, tiny = 0, longest = 0, names300 = 300;
+  for (let i = 0; i < names300; i++) {
+    for (const sp of subpaths(page.bannerSvg('person' + i))) {
+      longest = Math.max(longest, sp.pts.length);
+      if (!sp.closed) continue;
+      closedN++;
+      let A = 0, P = 0; const pts = sp.pts.concat([sp.pts[0]]);
+      for (let k = 0; k + 1 < pts.length; k++) { A += pts[k][0] * pts[k + 1][1] - pts[k + 1][0] * pts[k][1]; P += Math.hypot(pts[k + 1][0] - pts[k][0], pts[k + 1][1] - pts[k][1]); }
+      A = Math.abs(A) / 2; if (P < 40) tiny++;
+      worst = Math.max(worst, 4 * Math.PI * A / (P * P));
+    }
+  }
+  ok('300 names: no closed line in any banner has a circularity over 0.7 (1 is a circle, an ellipse three times as long as wide is 0.7), measured on the SVG text', worst <= 0.7 + 1e-9 && closedN > 0 ? true : worst <= 0.7 + 1e-9, 'worst ' + worst.toFixed(3) + ' of ' + closedN + ' closed lines');
+  ok('...and the closed lines there are (a few in 300 maps) are written closed, with a Z, in the picture', closedN > 0, 'closed lines in 300 maps: ' + closedN);
+  ok('...no closed line shorter than 40 pixels is drawn, and lines are long (at least one of 100 points)', tiny === 0 && longest >= 100, 'tiny ' + tiny + ', longest ' + longest + ' points');
+  { let un = 0, maxAttempt = 0, closedPer = 0;
+    for (let i = 0; i < 100; i++) { const m = page.bannerMap('person' + i); if (m.worst > page.MAX_ROUND) un++; maxAttempt = Math.max(maxAttempt, m.attempt); closedPer += m.strokes.reduce((a, s) => a + s.lines.filter((l) => l.closed).length, 0); }
+    ok('100 names: every banner passed the roundness test, mostly at the first candidate, and closed lines are rare', un === 0 && maxAttempt <= 6 && closedPer / 100 < 0.5, 'unsatisfied ' + un + ', latest candidate ' + maxAttempt + ', closed per map ' + closedPer / 100); }
+  // the measure itself: a circle, an ellipse and a wavy loop, so that "round" means something
+  { const circ = Array.from({ length: 41 }, (_, k) => [100 + 50 * Math.cos(k / 40 * 2 * Math.PI), 80 + 50 * Math.sin(k / 40 * 2 * Math.PI)]);
+    const ell = circ.map((p) => [100 + (p[0] - 100) * 3, p[1]]), wav = circ.map((p, k) => [p[0] + 12 * Math.sin(k * 1.3), p[1] + 12 * Math.cos(k * 0.9)]);
+    wav[40] = wav[0];
+    const c = page.shapeOf(circ), e = page.shapeOf(ell), w = page.shapeOf(wav);
+    ok('the roundness measure: a circle is about 1, an ellipse three times as long as wide about 0.7, a wavy loop under both', c.round > 0.99 && Math.abs(e.round - 0.65) < 0.08 && w.round < e.round && c.aspect < 1.05 && e.aspect > 2.8, c.round.toFixed(2) + ' ' + e.round.toFixed(2) + ' ' + w.round.toFixed(2)); }
+  { // the chaining joins marching squares segments into lines: a field with one hill gives ONE closed line, a slope gives open ones
+    const F = { cols: 40, rows: 40, lo: 0, hi: 1, f: new Float32Array(1600) };
+    for (let j = 0; j < 40; j++) for (let i = 0; i < 40; i++) F.f[j * 40 + i] = 1 - Math.hypot(i - 20, j - 20) / 28;
+    const hill = page.contourLines(F, 0.5);
+    const S = { cols: 40, rows: 40, f: new Float32Array(1600) }; for (let j = 0; j < 40; j++) for (let i = 0; i < 40; i++) S.f[j * 40 + i] = j / 40;
+    const slope = page.contourLines(S, 0.5);
+    ok('contour lines are chained: one hill is one closed line, a slope is one open line across', hill.length === 1 && hill[0].closed && page.shapeOf(hill[0].pts).round > 0.95 && slope.length === 1 && !slope[0].closed && slope[0].pts.length >= 39, hill.length + ' ' + slope.length); }
+
+  const idn = page.identicon('bell');
+  ok('the blockie is 8 by 8, mirrored, of three kinds of cell, the same every time and for any capitals', idn.cells.length === 8 && idn.cells.every((r) => r.length === 8 && r.every((v, c) => v === r[7 - c] && v >= 0 && v <= 2)) && JSON.stringify(page.identicon('BELL')) === JSON.stringify(idn) && page.identiconSvg('bell') === page.identiconSvg('bell') && page.identiconSvg('bell') !== page.identiconSvg('belle'));
+  ok('...as an SVG with no script', /^<svg xmlns="http:\/\/www\.w3\.org\/2000\/svg" viewBox="0 0 8 8"/.test(page.identiconSvg('bell')) && !/<script|href=|onload/.test(page.identiconSvg('bell')));
+  if (process.env.KEO_REPO) {
+    // the kernel's own function, cut out of its file and run with a canvas that writes down every cell it paints
+    const src = fs.readFileSync(path.join(process.env.KEO_REPO, 'kernel/core/lively/identity/PostCardUtils.js'), 'utf8');
+    const a = src.indexOf('function identiconDataUrl(seedStr, sizePx) {'), b = src.indexOf('// Shortened display form of a DID');
+    ok('the kernel\'s blockie code is found in the extension repository', a > 0 && b > a);
+    const kernelCells = (seed) => {
+      const painted = [];
+      const ctx = { fillStyle: '', fillRect(x, y, w, h) { painted.push({ x, y, w, h, c: this.fillStyle }); } };
+      const document = { createElement: () => ({ width: 0, height: 0, getContext: () => ctx, toDataURL: () => '' }) };
+      new Function('document', src.slice(a, b) + '; return identiconDataUrl;')(document)(seed, 80);
+      return painted;
+    };
+    let same = true, firstDiff = '';
+    for (let i = 0; i < 40 && same; i++) {
+      const seed = ['bell', 'ADA', 'x', '', 'ünï', 'a-b-c'][i] !== undefined && i < 6 ? ['bell', 'ADA', 'x', '', 'ünï', 'a-b-c'][i] : 'seed' + i;
+      const kc = kernelCells(seed), g = page.identicon(seed);
+      if (kc.length !== 64) { same = false; firstDiff = seed + ': ' + kc.length + ' cells'; break; }
+      kc.forEach((p) => { const col = p.x / 10, row = p.y / 10, v = g.cells[row][col]; if (p.c !== (v === 1 ? g.fg : v === 2 ? g.spot : g.bg)) { same = false; firstDiff = seed + ' at ' + col + ',' + row; } });
+    }
+    ok('the blockie is the kernel\'s, cell by cell and colour by colour, for 40 seeds', same, firstDiff);
+  } else console.log('note KEO_REPO is not set: the blockie was not compared with the kernel\'s code');
+
+  // ================================================================================================================
+  // 3. A real host
+  // ================================================================================================================
+  fs.mkdirSync(path.join(__dirname, '..', 'scratch'), { recursive: true });
+  const root = fs.mkdtempSync(path.join(__dirname, '..', 'scratch', 'page-'));
+  const K = await kit(path.join(root, 'a')), { H, call } = K;
+  const viaHost = (name, p, headers) => new Promise((res, rej) => { http.get({ host: '127.0.0.1', port: H.port, path: p, headers: Object.assign({ host: name + '.' + H.host }, headers) }, (rs) => { const c = []; rs.on('data', (d) => c.push(d)); rs.on('end', () => res({ status: rs.statusCode, headers: rs.headers, body: Buffer.concat(c) })); }).on('error', rej); });
+  const bell = await K.person(), quiet = await K.person(), plain = await K.person(), gone = await K.person();
+  for (const [w, n] of [[bell, 'bell'], [quiet, 'quiet'], [plain, 'plain'], [gone, 'gone']]) await K.claim(w, n);
+  const ri = richInput();
+  let r = await K.publishPage(bell, 'bell', ri);
+  ok('bell publishes a full page through the real routes', r.status === 200 && r.json.live === true, r.text);
+  const man = (await call('GET', '/@bell/manifest')).json.statement.msg.hello.manifest;
+  const hPic = man.items.find((i) => i.kind === 'picture').hash, hBan = man.items.find((i) => i.kind === 'banner').hash;
+
+  r = await call('GET', '/@bell');
+  const pageHtml = r.text;
+  ok('her page is HTML, with the policy of a page and nothing else that could run', r.status === 200 && /^text\/html; charset=utf-8$/.test(r.headers.get('content-type')) && r.headers.get('content-security-policy') === page.CSP && r.headers.get('x-content-type-options') === 'nosniff' && r.headers.get('referrer-policy') === 'no-referrer' && r.headers.get('cache-control') === 'no-store' && !/script-src|unsafe-eval|unsafe-inline.*script/.test(r.headers.get('content-security-policy')), JSON.stringify([...r.headers]));
+  ok('...it shows what she published', /<h1>Bell<\/h1>/.test(pageHtml) && /she\/her/.test(pageHtml) && /makes small loud things/.test(pageHtml) && /Mission High/.test(pageHtml) && /number 1/.test(pageHtml) && /<code>/.test(pageHtml) && pageHtml.indexOf(bell.did) > 0 && strays(pageHtml).length === 0, strays(pageHtml).join('; '));
+  ok('...with her own picture and banner (the pieces she sent), not the defaults', pageHtml.indexOf('/@bell/pieces/' + hPic) > 0 && pageHtml.indexOf('/@bell/pieces/' + hBan) > 0 && !/banner\.svg/.test(pageHtml) && !/<div class="avatar"><svg/.test(pageHtml));
+  for (const [what, hash, bytes] of [['picture', hPic, ri.pictures.pic], ['banner', hBan, ri.pictures.ban]]) {
+    const pr = await call('GET', '/@bell/pieces/' + hash, { binary: true });
+    const body = Buffer.from(await pr.res.arrayBuffer());
+    ok('the ' + what + ' the page points at is served, as the bytes she sent, as a picture that cannot run', pr.status === 200 && pr.headers.get('content-type') === 'image/png' && Buffer.compare(body, Buffer.from(bytes)) === 0 && /sandbox/.test(pr.headers.get('content-security-policy')) && pr.headers.get('x-content-type-options') === 'nosniff');
+  }
+  r = await call('GET', '/@bell/banner.svg');
+  ok('the default banner route answers for a name that holds a name here, whether or not it is used', r.status === 200 && r.headers.get('content-type') === 'image/svg+xml' && r.text === page.bannerSvg('bell'));
+
+  // ---- a person with a picture and no banner: the banner is the drawn one, served as a picture with no script allowed
+  r = await K.publishPage(plain, 'plain', { seq: 1, payload: { displayName: 'Plain' }, visibility: { displayName: 'anyone' } });
+  ok('plain publishes a name only', r.status === 200 && r.json.live === true, r.text);
+  r = await call('GET', '/@plain');
+  ok('her page uses the drawn banner and the drawn round picture', /src="\/@plain\/banner\.svg"/.test(r.text) && /<div class="avatar"><svg/.test(r.text) && /<h1>Plain<\/h1>/.test(r.text));
+  r = await call('GET', '/@plain/banner.svg', { headers: { 'accept-encoding': 'identity' } });
+  const plainSvg = r.text;
+  ok('the drawn banner is the SVG of her name, not to be sniffed or run, kept for an hour', r.status === 200 && plainSvg === page.bannerSvg('plain') && r.headers.get('content-type') === 'image/svg+xml' && /sandbox/.test(r.headers.get('content-security-policy')) && r.headers.get('x-content-type-options') === 'nosniff' && /max-age=3600/.test(r.headers.get('cache-control')) && !r.headers.get('content-encoding'));
+  const gz = await new Promise((res, rej) => http.get({ host: '127.0.0.1', port: H.port, path: '/@plain/banner.svg', headers: { 'accept-encoding': 'gzip, deflate' } }, (rs) => { const c = []; rs.on('data', (d) => c.push(d)); rs.on('end', () => res({ headers: rs.headers, body: Buffer.concat(c) })); }).on('error', rej));
+  ok('...gzipped when the visitor accepts it, and the same bytes once unpacked, and smaller', gz.headers['content-encoding'] === 'gzip' && gz.headers.vary === 'Accept-Encoding' && zlib.gunzipSync(gz.body).toString() === plainSvg && gz.body.length < plainSvg.length / 2, gz.body.length + ' of ' + plainSvg.length);
+  ok('...the second request is the made one again (same bytes)', (await call('GET', '/@plain/banner.svg')).text === plainSvg);
+  ok('another name has another banner', (await call('GET', '/@quiet/banner.svg')).text !== plainSvg);
+
+  // ---- nothing published: the page of a name that publishes nothing
+  r = await call('GET', '/@quiet');
+  ok('a name that published nothing has a page that says so, with the drawn pictures', r.status === 200 && /Nothing is published here yet/.test(r.text) && /quiet@/.test(r.text) && /banner\.svg/.test(r.text));
+
+  // ---- name.<host>: the same page, its pictures at the root
+  let w = await viaHost('bell', '/');
+  ok('name.<host> serves the same page, its own pictures at its own root', w.status === 200 && w.body.toString() === pageHtml.split('/@bell/').join('/') && w.headers['content-security-policy'] === page.CSP);
+  w = await viaHost('bell', '/pieces/' + hPic);
+  ok('...and the picture there is the same picture', w.status === 200 && w.headers['content-type'] === 'image/png' && Buffer.compare(w.body, Buffer.from(ri.pictures.pic)) === 0 && /sandbox/.test(w.headers['content-security-policy']));
+  w = await viaHost('bell', '/manifest');
+  ok('...and the signed data', w.status === 200 && JSON.parse(w.body).statement.msg.hello.name === 'bell' && JSON.parse(w.body).seq === 1);
+  w = await viaHost('plain', '/banner.svg');
+  ok('...and the drawn banner', w.status === 200 && w.body.toString() === plainSvg && w.headers['content-type'] === 'image/svg+xml');
+  ok('...a picture her manifest does not name is a 404 there, and so is a path that is none of these', (await viaHost('bell', '/pieces/' + 'a'.repeat(64))).status === 404 && (await viaHost('bell', '/pieces/' + hPic.slice(1))).status === 404 && (await viaHost('bell', '/other')).status === 404 && (await viaHost('plain', '/pieces/' + hPic)).status === 404);
+
+  // ---- the other names and the gone
+  ok('a name nobody holds has no page, no banner and no picture', (await call('GET', '/@nobody')).status === 404 && (await call('GET', '/@nobody/banner.svg')).status === 404 && (await viaHost('nobody', '/banner.svg')).status === 404 && (await call('GET', '/@Bad_Name')).status === 404);
+  ok('a name that could never exist has no page, in any spelling', (await call('GET', '/@a')).status === 404 && (await call('GET', '/@' + 'x'.repeat(80))).status === 404 && (await call('GET', '/@%E0%A4%A')).status === 404);
+  ok('a page of one name does not hold another\'s picture', (await call('GET', '/@quiet/pieces/' + hPic)).status === 404 && (await call('GET', '/@plain/pieces/' + hBan)).status === 404);
+
+  // ---- who sees what: a private value never reaches the page
+  r = await K.publishPage(bell, 'bell', { seq: 2, payload: Object.assign({}, ri.payload, { bio: 'a very private sentence' }), visibility: Object.assign({}, ri.visibility, { bio: 'private', pronouns: 'friends' }), badges: ri.badges.slice(0, 1) });
+  ok('she publishes again with her bio private and her pronouns for friends', r.status === 200 && r.json.live === true && r.json.seq === 2, r.text);
+  r = await call('GET', '/@bell');
+  ok('the new page says number 2 and shows neither the private bio nor the friends-only pronouns', /number 2/.test(r.text) && !/a very private sentence|she\/her|makes small loud things/.test(r.text) && /Bell/.test(r.text) && /San Francisco/.test(r.text) && !/Mission High/.test(r.text) && strays(r.text).length === 0);
+  ok('...nor does the data route hold them', !/a very private sentence/.test((await call('GET', '/@bell/manifest')).text));
+
+  // ---- hostile words published through the real routes
+  r = await K.publishPage(plain, 'plain', { seq: 2, payload: { displayName: '"><svg onload=alert(1)>', bio: '<script>alert(1)</script><img src=x onerror=alert(1)>', links: [{ label: '<b>', url: 'https://e.example/?a=1&b="2"' }] }, visibility: { displayName: 'anyone', bio: 'anyone', links: 'anyone' } });
+  ok('plain publishes hostile words', r.status === 200 && r.json.live === true, r.text);
+  r = await call('GET', '/@plain');
+  ok('they are text on the page: no tag but the allowed ones, no attribute but the allowed ones, the words readable', strays(r.text).length === 0 && !/<script|<img src=x|<svg onload/.test(r.text) && decode(r.text).indexOf('<script>alert(1)</script>') > 0 && /href="https:\/\/e\.example\/\?a=1&amp;b=&quot;2&quot;"/.test(r.text), strays(r.text).join('; '));
+
+  // ---- a stored manifest that no longer reads is a page of nothing, not a crash
+  { const fake = makePublish({ store: { pub: () => ({ seq: 3, msg: { hello: { manifest: { v: 1, junk: true } } } }), meta: () => null }, host: 'h', origin: 'o', clock: () => 0, pin: () => {}, lock: (k, fn) => fn(), firstUse: () => true });
+    ok('a stored manifest that does not read is no page content (servedPage says null), and an absent one is null', fake.servedPage('x') === null && makePublish({ store: { pub: () => null, meta: () => null }, host: 'h', origin: 'o', clock: () => 0, pin: () => {}, lock: (k, fn) => fn(), firstUse: () => true }).servedPage('x') === null); }
+
+  // ---- leaving a name takes the page, the pictures and the drawn banner with it
+  r = await K.publishPage(gone, 'gone', { seq: 1, payload: { displayName: 'Gone' }, visibility: { displayName: 'anyone' } });
+  ok('gone publishes', r.status === 200, r.text);
+  const I = require('./helpers/identity.js'), hd = require('../lib/handles.js');
+  K.advance(SEC);
+  r = await call('POST', '/handles/release', { body: await K.say(gone, { purpose: hd.RELEASE_PURPOSE, name: 'gone' }) });
+  ok('gone gives the name back', r.status === 200, r.text);
+  ok('the page, the drawn banner and the data answer 410 for her, on both addresses', (await call('GET', '/@gone')).status === 410 && (await call('GET', '/@gone/banner.svg')).status === 410 && (await call('GET', '/@gone/manifest')).status === 410 && (await viaHost('gone', '/')).status === 410 && (await viaHost('gone', '/banner.svg')).status === 410);
+  ok('bell\'s page is still there', (await call('GET', '/@bell')).status === 200);
+
+  await H.close();
+  done('page');
+})().catch((e) => { console.error('FAIL the page test stopped: ' + (e && e.stack || e)); process.exit(1); });
