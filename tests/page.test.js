@@ -63,8 +63,8 @@ const f = (id, value) => ({ kind: 'field', id, value });
   // ---- the pieces of the page that a broken line of code would leave looking nearly right
   { const hh = page.render(Object.assign({ manifest: null }, base));
     ok('the head asks that no address be sent on to another site, and says the page is light', /<meta name="referrer" content="no-referrer">/.test(hh) && /<meta name="color-scheme" content="light">/.test(hh) && /<meta name="viewport"/.test(hh));
-    const av = (n) => (page.render({ name: n, host: 'h', did: 'd', base: '', manifest: null }).match(/<div class="avatar">(<svg[\s\S]*?<\/svg>)<\/div>/) || [])[1];
-    ok('the blockie on the page is the one made from THE NAME (not from anything else), and two names have two', av('bell') === page.identiconSvg('bell') && av('zed') === page.identiconSvg('zed') && av('bell') !== av('zed'));
+    const av = (did, name) => (page.render({ name: name || 'same', host: 'h', did, base: '', manifest: null }).match(/<div class="avatar">(<svg[\s\S]*?<\/svg>)<\/div>/) || [])[1];
+    ok('the blockie on the page is the one made from the person\'s DID (what the app seeds it by), not from the name, and two DIDs have two', av('did:keo:bell') === page.identiconSvg('did:keo:bell') && av('did:keo:zed', 'a') === av('did:keo:zed', 'b') && av('did:keo:bell') !== av('did:keo:zed'));
     const tb = page.badgeHtml({ kind: 'transit', label: '72', color: '#1D4E89', textColor: '#FFFFFF' }), tl = page.badgeHtml({ kind: 'transit', label: 'Express', color: '#1D4E89', textColor: '#FFFFFF' });
     ok('a transit line that is a number is drawn heavier than one that is a word', / num/.test(tb) && !/ num/.test(tl), tb.slice(0, 160) + ' | ' + tl.slice(0, 160));
     // a manifest the page is given directly (not through check), to see the page's own second lock on what an account is
@@ -180,6 +180,52 @@ const f = (id, value) => ({ kind: 'field', id, value });
       kc.forEach((p) => { const col = p.x / 10, row = p.y / 10, v = g.cells[row][col]; if (p.c !== (v === 1 ? g.fg : v === 2 ? g.spot : g.bg)) { same = false; firstDiff = seed + ' at ' + col + ',' + row; } });
     }
     ok('the blockie is the kernel\'s, cell by cell and colour by colour, for 40 seeds', same, firstDiff);
+
+    // the kernel's banner (BannerLines.js, or the file KEO_BANNER_FILE names): its module is run with a canvas that writes down every stroke, and what it draws is
+    // compared with the page's own map line by line, float for float
+    { const bsrc = fs.readFileSync(process.env.KEO_BANNER_FILE || path.join(process.env.KEO_REPO, 'kernel/core/lively/identity/BannerLines.js'), 'utf8');
+      const mod = { requires() { return this; }, toRun(fn) { fn(); } };
+      const lively = { identity: {}, morphic: { CSS: { Fill: function () {} } } };
+      const draws = [];
+      const document = { createElement: () => { const cv = { width: 0, height: 0, toDataURL: () => 'data:' };
+        cv.getContext = () => { const rec = { ops: [], strokes: [], tx: 0 }; draws.push(rec); const cur = () => rec.ops;
+          return { set fillStyle(v) {}, set strokeStyle(v) { rec.color = v; }, set globalAlpha(v) { rec.alpha = v; }, set lineWidth(v) { rec.width = v; }, set lineCap(v) {}, set lineJoin(v) {},
+            setTransform() {}, fillRect() {}, save() {}, restore() {}, translate(x) { rec.tx = x; }, beginPath() { rec.ops = []; },
+            moveTo(x, y) { rec.ops.push(['M', x, y]); }, lineTo(x, y) { rec.ops.push(['L', x, y]); }, closePath() { rec.ops.push(['Z']); },
+            stroke() { rec.strokes.push({ color: rec.color, alpha: rec.alpha, width: rec.width, ops: rec.ops.slice() }); } }; };
+        return cv; } };
+      new Function('module', 'lively', 'document', 'window', bsrc)(() => mod, lively, document, { devicePixelRatio: 1 });
+      const kb = lively.identity.bannerLines;
+      ok('the kernel banner module loads and offers its three calls', kb && typeof kb.bannerDataUrl === 'function' && typeof kb.bannerFillForSeed === 'function' && typeof kb.applyBannerBackground === 'function');
+      const kernelStrokes = (seed, w, h) => { draws.length = 0; kb.bannerDataUrl(seed, w, h); return draws[draws.length - 1]; };
+      const asOps = (lines) => { const o = []; lines.forEach((ln) => { ln.pts.forEach((p, i) => o.push([i ? 'L' : 'M', p[0], p[1]])); if (ln.closed) o.push(['Z']); }); return o; };
+      let same = true, why = '', nClosed = 0;
+      const seeds = ['did:keo:abc', 'bell', 'x'].concat(Array.from({ length: 21 }, (_, i) => 'did:keo:z6Mk' + i + 'Qq'));
+      for (const sd of seeds) {
+        const mine = page.bannerMap(sd, 1240, 168).strokes.filter((st) => st.lines.length), kr = kernelStrokes(sd, 1240, 168);
+        if (kr.strokes.length !== mine.length) { same = false; why = sd + ': ' + kr.strokes.length + ' strokes, the page has ' + mine.length; break; }
+        for (let i = 0; i < mine.length && same; i++) {
+          const a = kr.strokes[i], b = mine[i];
+          if (a.color !== b.color || a.alpha !== b.alpha || Math.abs(a.width - b.width) > 1e-9 || JSON.stringify(a.ops) !== JSON.stringify(asOps(b.lines))) { same = false; why = sd + ' level ' + i; }
+          nClosed += b.lines.filter((l) => l.closed).length;
+        }
+        if (kr.tx !== -0 && kr.tx !== 0) { same = false; why = sd + ' shifted by ' + kr.tx; }
+      }
+      ok('the kernel draws the SAME banner as the page, line for line, colour for colour, for ' + seeds.length + ' seeds at 1240 by 168', same, why);
+      const nar = kernelStrokes('did:keo:abc', 1000, 168), wide = kernelStrokes('did:keo:abc', 1500, 168), full = kernelStrokes('did:keo:abc', 1240, 168);
+      ok('a narrower banner shows the middle of the same picture (shifted left by half the difference), the same lines', nar.tx === -120 && JSON.stringify(nar.strokes) === JSON.stringify(full.strokes), 'tx ' + nar.tx);
+      ok('a wider banner than the design shape is made that wide, not stretched', wide.tx === 0 && wide.strokes.length === full.strokes.length && JSON.stringify(wide.strokes) !== JSON.stringify(full.strokes));
+      const small = kernelStrokes('did:keo:abc', 300, 70);
+      ok('a card banner (70 high) has 22 levels at most and the shape designed for its height: 70 high is 517 wide, so the middle 300 is shown', small.strokes.length <= 22 && small.strokes.length >= 16 && Math.abs(small.tx + (517 - 300) / 2) < 1, small.strokes.length + ' strokes, tx ' + small.tx);
+      // no round closed line in any banner the kernel draws: measured from what it drew, by this file's own shoelace and perimeter
+      let worstK = 0, closedK = 0;
+      for (let i = 0; i < 60; i++) { const kr = kernelStrokes('seed-' + i, 1240, 168); let cur = [];
+        const flush = (closed) => { if (cur.length > 2 && closed) { let A = 0, P = 0; const pts = cur.concat([cur[0]]); for (let k = 0; k + 1 < pts.length; k++) { A += pts[k][0] * pts[k + 1][1] - pts[k + 1][0] * pts[k][1]; P += Math.hypot(pts[k + 1][0] - pts[k][0], pts[k + 1][1] - pts[k][1]); } if (P >= 40) { closedK++; worstK = Math.max(worstK, 4 * Math.PI * (Math.abs(A) / 2) / (P * P)); } } cur = []; };
+        for (const st of kr.strokes) for (const op of st.ops) { if (op[0] === 'M') { cur = [[op[1], op[2]]]; } else if (op[0] === 'L') cur.push([op[1], op[2]]); else flush(true); } }
+      ok('60 seeds drawn by the kernel: no closed line in any banner has a circularity over 0.7', worstK <= 0.7 + 1e-9, 'worst ' + worstK.toFixed(3) + ' of ' + closedK + ' closed lines');
+      { let found = 0, tried = 0, ok2 = true, w2 = '';
+        for (let i = 0; i < 400 && found < 3; i++) { const sd = 'closed-' + i, mp = page.bannerMap(sd, 1240, 168); tried++; if (!mp.strokes.some((st) => st.lines.some((l) => l.closed))) continue; found++; const kr = kernelStrokes(sd, 1240, 168), mine = mp.strokes.filter((st) => st.lines.length); if (JSON.stringify(kr.strokes.map((x) => x.ops)) !== JSON.stringify(mine.map((st) => asOps(st.lines)))) { ok2 = false; w2 = sd; } }
+        ok('banners that hold a closed line (found ' + found + ' in ' + tried + ' seeds) are drawn closed by the kernel as well', found >= 1 && ok2, w2 + ' found ' + found); } }
   } else console.log('note KEO_REPO is not set: the blockie was not compared with the kernel\'s code');
 
   // ================================================================================================================
@@ -208,7 +254,7 @@ const f = (id, value) => ({ kind: 'field', id, value });
     ok('the ' + what + ' the page points at is served, as the bytes she sent, as a picture that cannot run', pr.status === 200 && pr.headers.get('content-type') === 'image/png' && Buffer.compare(body, Buffer.from(bytes)) === 0 && /sandbox/.test(pr.headers.get('content-security-policy')) && pr.headers.get('x-content-type-options') === 'nosniff');
   }
   r = await call('GET', '/@bell/banner.svg');
-  ok('the default banner route answers for a name that holds a name here, whether or not it is used', r.status === 200 && r.headers.get('content-type') === 'image/svg+xml' && r.text === page.bannerSvg('bell'));
+  ok('the default banner route answers for a name that holds a name here, whether or not it is used', r.status === 200 && r.headers.get('content-type') === 'image/svg+xml' && r.text === page.bannerSvg(bell.did));
 
   // ---- a person with a picture and no banner: the banner is the drawn one, served as a picture with no script allowed
   r = await K.publishPage(plain, 'plain', { seq: 1, payload: { displayName: 'Plain' }, visibility: { displayName: 'anyone' } });
@@ -217,7 +263,7 @@ const f = (id, value) => ({ kind: 'field', id, value });
   ok('her page uses the drawn banner and the drawn round picture', /src="\/@plain\/banner\.svg"/.test(r.text) && /<div class="avatar"><svg/.test(r.text) && /<h1>Plain<\/h1>/.test(r.text));
   r = await call('GET', '/@plain/banner.svg', { headers: { 'accept-encoding': 'identity' } });
   const plainSvg = r.text;
-  ok('the drawn banner is the SVG of her name, not to be sniffed or run, kept for an hour', r.status === 200 && plainSvg === page.bannerSvg('plain') && r.headers.get('content-type') === 'image/svg+xml' && /sandbox/.test(r.headers.get('content-security-policy')) && r.headers.get('x-content-type-options') === 'nosniff' && /max-age=3600/.test(r.headers.get('cache-control')) && !r.headers.get('content-encoding'));
+  ok('the drawn banner is the SVG of her DID, not to be sniffed or run, kept for an hour', r.status === 200 && plainSvg === page.bannerSvg(plain.did) && r.headers.get('content-type') === 'image/svg+xml' && /sandbox/.test(r.headers.get('content-security-policy')) && r.headers.get('x-content-type-options') === 'nosniff' && /max-age=3600/.test(r.headers.get('cache-control')) && !r.headers.get('content-encoding'));
   const gz = await new Promise((res, rej) => http.get({ host: '127.0.0.1', port: H.port, path: '/@plain/banner.svg', headers: { 'accept-encoding': 'gzip, deflate' } }, (rs) => { const c = []; rs.on('data', (d) => c.push(d)); rs.on('end', () => res({ headers: rs.headers, body: Buffer.concat(c) })); }).on('error', rej));
   ok('...gzipped when the visitor accepts it, and the same bytes once unpacked, and smaller', gz.headers['content-encoding'] === 'gzip' && gz.headers.vary === 'Accept-Encoding' && zlib.gunzipSync(gz.body).toString() === plainSvg && gz.body.length < plainSvg.length / 2, gz.body.length + ' of ' + plainSvg.length);
   ok('...the second request is the made one again (same bytes)', (await call('GET', '/@plain/banner.svg')).text === plainSvg);
