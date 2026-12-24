@@ -250,7 +250,7 @@ const view = (s) => kd.canonicalJson(JSON.parse(JSON.stringify({ cx: s.cx, name:
     }
     ok('a room\'s first event in ' + shapes.length + ' shapes (' + took + ' valid): the host\'s reader and the reducer agree on each, in the same words, and on the state', bad.length === 0 && took >= 6 && took < shapes.length, JSON.stringify(bad.slice(0, 3)) + ' took ' + took);
 
-    let roomEvents = 0, roomSets = 0, roomSetsApplied = 0, ephemeralRefusals = 0, sealedLooks = 0;
+    let roomEvents = 0, roomSets = 0, roomSetsApplied = 0, ephemeralRefusals = 0, sealedLooks = 0, archives = 0, archivesApplied = 0, restoresApplied = 0, archivedRefusals = 0;
     const sealedLook = (n) => ({ v: 1, suite: ke.BODY_SUITE, epoch: n, salt: kd.b64u(rnd(16)), ct: kd.b64u(rnd(chance0() ? 40 : 3000)) });
     let chanceR = mulberry(4242); const chance0 = () => chanceR() < 0.85;
     for (let seed = 1; seed <= 14; seed++) {
@@ -296,6 +296,16 @@ const view = (s) => kd.canonicalJson(JSON.parse(JSON.stringify({ cx: s.cx, name:
           const before = S.hs.seq - S.hs.disputed.length;
           const r = await S.go(actor, 'post', sealedRoom ? sealedPost(chance(0.8) && hs.epoch ? Math.max(1, hs.epoch.n) : 1) : { kind: 'text', text: 'hello' });
           if (r.x && !r.x.applied && /does not keep its chat/.test(r.x.error || '')) ephemeralRefusals++;
+          if (r.x && !r.x.applied && /is archived/.test(r.x.error || '')) archivedRefusals++;
+        } else if (roll < 0.99) {
+          // archive and restore: mostly the move that changes something, sometimes the one that does nothing, a body that is wrong, or a person with no right
+          const body = { archived: chance(0.85) ? !hs.archived : !!hs.archived };
+          if (chance(0.06)) body.archived = pick(['yes', 1, null, undefined]);
+          if (chance(0.05)) body.why = 'x';
+          if (chance(0.03)) delete body.archived;
+          archives++;
+          const r = await S.go(chance(0.75) ? owner : actor, 'room-archive', body);
+          if (r.x && r.x.applied) { archivesApplied++; if (body.archived === false) restoresApplied++; }
         } else await S.go(actor, 'room-set', {});
         roomEvents++;
         if (k % 10 === 9) problems.push(...(await checkPlan(S, 'room seed ' + seed)));
@@ -303,6 +313,7 @@ const view = (s) => kd.canonicalJson(JSON.parse(JSON.stringify({ cx: s.cx, name:
       ok('room seed ' + seed + ' (' + (sealedRoom ? 'private' : 'not private') + '): the host\'s reader and the reducer agree on every event, in the same words, on the whole state and on the plan', S.bad.length === 0 && problems.length === 0, JSON.stringify(S.bad.concat(problems).slice(0, 3)));
     }
     ok('the room run was not trivial: ' + roomEvents + ' events, ' + roomSets + ' changes of a room (' + roomSetsApplied + ' taken, ' + sealedLooks + ' for private rooms), ' + ephemeralRefusals + ' posts refused for a room that keeps no chat', roomSets > 60 && roomSetsApplied > 15 && ephemeralRefusals > 0, roomSets + ' ' + roomSetsApplied + ' ' + ephemeralRefusals);
+    ok('the room run archived and restored: ' + archives + ' archive events, ' + archivesApplied + ' taken (' + restoresApplied + ' restores), ' + archivedRefusals + ' events refused because the room was archived', archives > 25 && archivesApplied > 12 && restoresApplied > 3 && archivedRefusals > 3, archives + ' ' + archivesApplied + ' ' + restoresApplied + ' ' + archivedRefusals);
   }
 
   // ================================================================ the cap, by add and by join
