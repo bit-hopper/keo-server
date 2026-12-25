@@ -1,7 +1,7 @@
 'use strict';
 // "Check it yourself" in a real browser (headless), against a real host on a loopback port: a visitor opens a person's page, follows the link, presses the button and the browser
 // checks the signed data here. Run with the page honest and with every way the host's answers could be made wrong on the way (a changed manifest, a changed picture, another
-// name's statement, a host that shows another identity for the name, a statement for another host, an older number, a number the host misstates), with hostile words, with
+// name's statement, a host that shows another identity for the name, a statement for another host, an older version, a version the host misstates), with hostile words, with
 // no cryptography in the browser, with the host failing, with the name.host form, with an identity that has quantum-safe keys, and the page's own policy attacked from inside.
 // Needs a copy of playwright-core (and, for the quantum-safe identity, KEO_REPO):
 //   KEO_PLAYWRIGHT_DIR=<folder holding node_modules/playwright-core> [KEO_REPO=<extension repository>] [KEO_SHOTS=<folder for screenshots>] node tests/check-browser.test.js
@@ -114,12 +114,12 @@ const CONTRAST = `() => {
     const good = await visit(ORIGIN + '/@bell/check');
     ok('honest: verified', good.state === 'verified' && good.head === 'The signature checks out', good.state + ' ' + good.head + ' ' + JSON.stringify(good.steps));
     ok('...every step is ticked, the identity step for a name is hidden because nothing was typed', stepsOk(good, STEPS) && good.steps.known.hidden === true);
-    ok('...it shows the identity that signed, the number and the date', good.did === bell.did && /^Number 1 · signed \d{4}-\d\d-\d\d \d\d:\d\d UTC$/.test(good.meta), good.did + ' | ' + good.meta);
+    ok('...it shows the identity that signed, the version and the date', good.did === bell.did && /^Version 1 · signed \d{4}-\d\d-\d\d \d\d:\d\d UTC$/.test(good.meta), good.did + ' | ' + good.meta);
     const sv = Object.fromEntries(good.signed.map((p) => [p[0], p[1]]));
-    ok('...it lists the signed words as plain text (name, bio, links, signs, wallet, accounts, status, spotlights, badges, picture and banner)', sv.Name === 'Bell' && sv.Pronouns === 'she/her' && sv.Bio === 'artist\nmakes small loud things' && /My site \(https:\/\/example\.org\/bell\)/.test(sv.Links) && sv['Sun sign'] === 'Virgo' && /^0xab12/.test(sv['Wallet address']) && /github: https:\/\/github\.com\/bell/.test(sv.Accounts) && /Booked/.test(sv.Status) && /Bestie: @ada@keo\.example/.test(sv.Spotlights) && /matches its hash/.test(sv.Picture) && /matches its hash/.test(sv.Banner) && good.signed.filter((p) => p[0] === 'Badge').length === 7, JSON.stringify(good.signed.slice(0, 4)));
+    ok('...it lists the data that was signed as plain text (name, bio, links, signs, wallet, accounts, status, spotlights, badges, picture and banner)', sv.Name === 'Bell' && sv.Pronouns === 'she/her' && sv.Bio === 'artist\nmakes small loud things' && /My site \(https:\/\/example\.org\/bell\)/.test(sv.Links) && sv['Sun sign'] === 'Virgo' && /^0xab12/.test(sv['Wallet address']) && /github: https:\/\/github\.com\/bell/.test(sv.Accounts) && /Booked/.test(sv.Status) && /Bestie: @ada@keo\.example/.test(sv.Spotlights) && /matches its hash/.test(sv.Picture) && /matches its hash/.test(sv.Banner) && good.signed.filter((p) => p[0] === 'Badge').length === 7, JSON.stringify(good.signed.slice(0, 4)));
     ok('...it does not say this is the newest, or that the identity is the person', !/newest|latest|up to date|is the person|verified (person|identity)/i.test(good.head + ' ' + good.text) && /did not compare the host's drawn page/.test(good.text));
     ok('...it asked only this host, only after the button, and for exactly the eight files, the manifest, the two pictures and the identity record', only(good.reqs, ORIGIN) && good.before.every((u) => !/\/check\/keo-/.test(u)) && check.LOAD.every((f) => good.reqs.some((u) => u.endsWith('/check/' + f))) && good.reqs.some((u) => u.endsWith('/@bell/manifest')) && good.reqs.filter((u) => /\/@bell\/pieces\//.test(u)).length === 2 && good.reqs.some((u) => u.endsWith('/.well-known/keo/id/bell')), good.reqs.filter((u) => !u.startsWith(ORIGIN + '/')).join(', '));
-    ok('...the details block is shown, with the identity and words in it', await good.page.evaluate(() => !document.getElementById('keo-details').hidden));
+    ok('...the details block is shown, with the identity and the signed data in it', await good.page.evaluate(() => !document.getElementById('keo-details').hidden));
     ok('...no page error, no dialog, and the button can be pressed again', good.errs.length === 0 && good.dialogs.length === 0 && good.btn === 'Run the check again' && !good.disabled, good.errs.join('; '));
     ok('...nothing scrolls sideways at 1280', good.scrollW <= good.innerW);
     await good.page.screenshot({ path: path.join(shots, 'check-verified-1280.png'), fullPage: true });
@@ -154,7 +154,7 @@ const CONTRAST = `() => {
       ok(name + ': it fails at the right step and says why in words' + (needle ? ' (' + needle + ')' : ''), x.steps[step].ok === 'fail' && (!needle || x.steps[step].why.indexOf(needle) >= 0) && x.text === x.steps[step].why, JSON.stringify(x.steps[step]) + ' | ' + x.text);
       const order = ['data', 'signature', 'meaning', 'pieces', 'host'], at = order.indexOf(step);
       ok(name + ': the steps before it are ticked and the ones after are marked not checked', order.slice(0, at).every((k) => x.steps[k].ok === 'ok') && order.slice(at + 1).every((k) => x.steps[k].ok === 'skipped'), JSON.stringify(x.steps));
-      ok(name + ': it names no identity as the signer and lists no words as signed, and shows no empty headings for them', x.did === '' && x.signed.length === 0 && await x.page.evaluate(() => document.getElementById('keo-details').hidden));
+      ok(name + ': it names no identity as the signer and lists no data as signed, and shows no empty headings for them', x.did === '' && x.signed.length === 0 && await x.page.evaluate(() => document.getElementById('keo-details').hidden));
       if (extra) await extra(x);
       if (shotN < 3) await x.page.screenshot({ path: path.join(shots, 'check-failed-' + (++shotN) + '.png'), fullPage: true });
       await x.ctx.close();
@@ -169,7 +169,7 @@ const CONTRAST = `() => {
     await failing('a picture swapped for other bytes', async (page) => { await page.route('**/@bell/pieces/' + hashPic, async (route) => { const resp = await route.fetch(); const b = Buffer.from(await resp.body()); b[b.length - 20] ^= 0xff; await route.fulfill({ response: resp, body: b }); }); }, 'pieces', 'hash differs');
     await failing('a picture cut short', async (page) => { await page.route('**/@bell/pieces/' + hashPic, async (route) => { const resp = await route.fetch(); await route.fulfill({ response: resp, body: Buffer.from(await resp.body()).subarray(0, 100) }); }); }, 'pieces', 'bytes');
     await failing('a picture the host does not give', async (page) => { await page.route('**/@bell/pieces/' + hashPic, (route) => route.fulfill({ status: 404, body: 'no' })); }, 'pieces', 'does not give');
-    await failing('the host saying another number than the signed one', mutate((j) => { j.seq = 7; }), 'meaning', 'number 7');
+    await failing('the host saying another version than the signed one', mutate((j) => { j.seq = 7; }), 'meaning', 'version 7');
     await failing('an answer that is not the signed data a host sends', async (page) => { await page.route('**/@bell/manifest', (route) => route.fulfill({ json: { ok: true, seq: 1 } })); }, 'data', 'not the signed data');
     await failing('an answer that is not even JSON', async (page) => { await page.route('**/@bell/manifest', (route) => route.fulfill({ status: 200, contentType: 'text/html', body: '<html>hello</html>' })); }, 'data', 'not the signed data');
     await failing('an extra key in the statement', mutate((j) => { j.statement.msg.hello.extra = 1; }), 'signature');
@@ -177,12 +177,12 @@ const CONTRAST = `() => {
       const x = await visit(H.url + '/@bell/check');
       ok('opened at an address the statement was not made for (127.0.0.1, not the host\'s name): it does not check out, and says the statement is for another host', x.state === 'failed' && x.steps.signature.ok === 'fail' && /another host/.test(x.steps.signature.why), x.state + ' ' + JSON.stringify(x.steps.signature)); await x.ctx.close(); }
 
-    // ---- an OLDER number replayed: nobody can call it wrong, and the check must not pretend to
-    { r = await publishPage(bell, 'bell', Object.assign({}, rich, { seq: 2, payload: Object.assign({}, rich.payload, { bio: 'newer words' }) })); ok('bell publishes number 2', r.status === 200 && r.json.live, r.text);
+    // ---- an OLDER version replayed: nobody can call it wrong, and the check must not pretend to
+    { r = await publishPage(bell, 'bell', Object.assign({}, rich, { seq: 2, payload: Object.assign({}, rich.payload, { bio: 'newer words' }) })); ok('bell publishes version 2', r.status === 200 && r.json.live, r.text);
       const fresh = await visit(ORIGIN + '/@bell/check');
-      ok('number 2 checks out and shows number 2 and its words', fresh.state === 'verified' && /^Number 2 /.test(fresh.meta) && fresh.signed.some((p) => p[1] === 'newer words')); await fresh.ctx.close();
+      ok('version 2 checks out and shows version 2 and its words', fresh.state === 'verified' && /^Version 2 /.test(fresh.meta) && fresh.signed.some((p) => p[1] === 'newer words')); await fresh.ctx.close();
       const old = await visit(ORIGIN + '/@bell/check', { route: async (page) => { await page.route('**/@bell/manifest', (route) => route.fulfill({ json: bellJson })); } });
-      ok('the host showing number 1 again (a replay) still checks out, as it should, and says NUMBER 1 and the old words', old.state === 'verified' && /^Number 1 /.test(old.meta) && old.signed.some((p) => p[1] === 'artist\nmakes small loud things') && !old.signed.some((p) => p[1] === 'newer words'));
+      ok('the host showing version 1 again (a replay) still checks out, as it should, and says VERSION 1 and the old words', old.state === 'verified' && /^Version 1 /.test(old.meta) && old.signed.some((p) => p[1] === 'artist\nmakes small loud things') && !old.signed.some((p) => p[1] === 'newer words'));
       ok('...and it says it cannot know that it is the newest (the sentence is on the page, and the verdict does not say newest)', /cannot tell whether this is the newest/.test(await old.page.textContent('body')) && !/newest|latest/i.test(old.head + old.text)); await old.ctx.close(); }
 
     // ================================================================================================================
