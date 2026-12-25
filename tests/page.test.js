@@ -13,7 +13,7 @@ const { kit, richInput, png, dataUrl } = require('./helpers/pagekit.js');
 const SEC = 1000;
 // every tag and attribute a page may hold; anything else in the text of a page is something the data got in
 const TAGS = new Set(['html', 'head', 'meta', 'title', 'style', 'body', 'main', 'div', 'img', 'span', 'h1', 'h2', 'p', 'a', 'svg', 'path', 'rect', 'g', 'section', 'ul', 'li', 'code']);
-const ATTRS = new Set(['lang', 'charset', 'name', 'content', 'class', 'src', 'alt', 'href', 'rel', 'target', 'style', 'title', 'role', 'aria-label', 'aria-hidden', 'xmlns', 'viewBox', 'width', 'height', 'fill', 'd', 'x', 'y', 'stroke', 'stroke-opacity', 'stroke-width', 'stroke-linecap', 'stroke-linejoin', 'shape-rendering', 'preserveAspectRatio', 'fill-opacity']);
+const ATTRS = new Set(['lang', 'charset', 'name', 'property', 'content', 'class', 'src', 'alt', 'href', 'rel', 'target', 'style', 'title', 'role', 'aria-label', 'aria-hidden', 'xmlns', 'viewBox', 'width', 'height', 'fill', 'd', 'x', 'y', 'stroke', 'stroke-opacity', 'stroke-width', 'stroke-linecap', 'stroke-linejoin', 'shape-rendering', 'preserveAspectRatio', 'fill-opacity']);
 function strays(html) {
   const bad = [];
   const body = html.replace(/^<!doctype html>/i, '').replace(/<style>[\s\S]*?<\/style>/, '<style></style>');
@@ -38,7 +38,7 @@ const f = (id, value) => ({ kind: 'field', id, value });
   // ================================================================================================================
   // 1. What is written into a page
   // ================================================================================================================
-  const base = { name: 'bell', host: 'keo.example', did: 'did:keo:abc', base: '/@bell' };
+  const base = { name: 'bell', host: 'keo.example', did: 'did:keo:abc', base: '/@bell', origin: 'https://keo.example' };
   let h = page.render(Object.assign({ manifest: null }, base));
   ok('nothing published: the page says so and holds the name, the address and the identity', /Nothing is published here yet/.test(h) && /<h1>bell<\/h1>/.test(h) && /bell@keo\.example/.test(h) && /did:keo:abc/.test(h) && !/version \d/.test(h));
   ok('...with the default banner and a drawn round picture, no manifest link', /src="\/@bell\/banner\.svg"/.test(h) && /<div class="avatar"><svg/.test(h) && !/\/manifest/.test(h));
@@ -95,6 +95,30 @@ const f = (id, value) => ({ kind: 'field', id, value });
     ok('keep: the same key gives the same thing and makes it once', x1 === x2 && made === 3);
     get('d');
     ok('...only the newest 3 are kept: the oldest (a) is let go and made again, the others are not', (() => { const before = made; get('b'); get('c'); get('d'); const none = made === before; get('a'); return none && made === before + 1; })());
+  }
+
+  // ---- the tags a link preview reads (a chat app or a feed fetches the page and reads these): a title, a short text, the address and a picture, only what the page shows
+  { const pv = (html) => { const o = {}; (html.match(/<meta (?:name|property)="[^"]*" content="[^"]*">/g) || []).forEach((t) => { const m = /<meta (name|property)="([^"]*)" content="([^"]*)">/.exec(t); if (/^(og:|twitter:|description$)/.test(m[2])) o[m[2]] = { kind: m[1], value: decode(m[3]) }; }); return o; };
+    const val = (o, k) => o[k] && o[k].value;
+    const pic = rich.items.find((i) => i.kind === 'picture').hash;
+    let t = pv(page.render(Object.assign({ manifest: rich }, base)));
+    ok('a link preview: the title is the name with the address, the text is the bio on one line, it is a profile, and the card is the small square one', val(t, 'og:title') === 'Bell (bell@keo.example)' && val(t, 'og:description') === 'artist makes small loud things' && val(t, 'description') === val(t, 'og:description') && val(t, 'og:type') === 'profile' && val(t, 'twitter:card') === 'summary' && val(t, 'og:site_name') === 'keo.example', JSON.stringify(t).slice(0, 500));
+    ok('...the address is the full address of the page and the picture is hers, by its full address, with no size said (the host does not know it)', val(t, 'og:url') === 'https://keo.example/@bell' && val(t, 'og:image') === 'https://keo.example/@bell/pieces/' + pic && !t['og:image:width'] && !t['og:image:height'] && val(t, 'og:image:alt') === 'Picture of Bell', JSON.stringify(t).slice(0, 500));
+    ok('...the og: tags are written with property and the others with name', Object.keys(t).length >= 9 && Object.keys(t).every((k) => t[k].kind === (k.indexOf('og:') === 0 ? 'property' : 'name')), Object.keys(t).join(','));
+    t = pv(page.render(Object.assign({ manifest: mk([f('displayName', 'Ada')]) }, base)));
+    ok('with no picture of her own the picture is the PNG of the default one, with its size said; a name and no bio gives the address as the text', val(t, 'og:image') === 'https://keo.example/@bell/preview.png' && val(t, 'og:image:width') === '512' && val(t, 'og:image:height') === '512' && val(t, 'og:title') === 'Ada (bell@keo.example)' && val(t, 'og:description') === 'bell@keo.example', JSON.stringify(t).slice(0, 500));
+    t = pv(page.render(Object.assign({ manifest: null }, base)));
+    ok('a name with nothing published says it is a held name, and has the default picture', val(t, 'og:title') === 'bell@keo.example' && val(t, 'og:description') === 'A name held on keo.example.' && val(t, 'og:image') === 'https://keo.example/@bell/preview.png', JSON.stringify(t).slice(0, 400));
+    t = pv(page.render(Object.assign({ manifest: rich }, base, { base: '', origin: 'https://bell.keo.example' })));
+    ok('on name.<host> the addresses are that name\'s own: the page at its root, the picture under it', val(t, 'og:url') === 'https://bell.keo.example/' && val(t, 'og:image') === 'https://bell.keo.example/pieces/' + pic, JSON.stringify(t).slice(0, 400));
+    t = pv(page.render({ name: 'bell', host: 'keo.example', did: 'did:keo:abc', base: '/@bell', manifest: rich }));
+    ok('given no origin the tags carry no address (a path would lead nowhere from another site) but the words are there', !t['og:url'] && !t['og:image'] && !t['og:image:alt'] && val(t, 'og:title') === 'Bell (bell@keo.example)' && val(t, 'twitter:card') === 'summary', JSON.stringify(t).slice(0, 400));
+    t = pv(page.render(Object.assign({ manifest: mk([f('bio', Array(20).fill('lorem  ipsum').join('\n'))]) }, base)));
+    const dsc = val(t, 'og:description');
+    ok('a long bio is cut to a line of at most 200 characters with an ellipsis, its line breaks and runs of spaces made single spaces', Array.from(dsc).length <= 200 && Array.from(dsc).length >= 190 && dsc.endsWith('…') && dsc.startsWith('lorem ipsum lorem ipsum') && !/\s\s|\n/.test(dsc), dsc.length + ' ' + JSON.stringify(dsc.slice(0, 60)));
+    const bad = '<b>"\'&</b>';
+    const hb = page.render(Object.assign({ manifest: mk([f('displayName', bad), f('bio', bad + bad)]) }, base)); t = pv(hb);
+    ok('hostile words in the name and the bio are text in the tags: read back they are what was written, and no tag or quote got out of an attribute', val(t, 'og:title') === bad + ' (bell@keo.example)' && val(t, 'og:description') === bad + bad && val(t, 'og:image:alt') === 'Picture of ' + bad && [...hb.matchAll(/content="([^"]*)"/g)].every((m) => !/[<>]/.test(m[1])) && strays(hb).length === 0, JSON.stringify(t).slice(0, 300) + ' ' + strays(hb).join('; '));
   }
 
   // ---- a name with nothing written: the name from the host stands in; a manifest of badges only
@@ -173,6 +197,33 @@ const f = (id, value) => ({ kind: 'field', id, value });
   const idn = page.identicon('bell');
   ok('the blockie is 8 by 8, mirrored, of three kinds of cell, the same every time and for any capitals', idn.cells.length === 8 && idn.cells.every((r) => r.length === 8 && r.every((v, c) => v === r[7 - c] && v >= 0 && v <= 2)) && JSON.stringify(page.identicon('BELL')) === JSON.stringify(idn) && page.identiconSvg('bell') === page.identiconSvg('bell') && page.identiconSvg('bell') !== page.identiconSvg('belle'));
   ok('...as an SVG with no script', /^<svg xmlns="http:\/\/www\.w3\.org\/2000\/svg" viewBox="0 0 8 8"/.test(page.identiconSvg('bell')) && !/<script|href=|onload/.test(page.identiconSvg('bell')));
+  { // the same blockie as a PNG: read back here by a second reader (zlib's own checksum, an inflate, and another way to turn hsl() into red, green and blue)
+    const px0 = page.PREVIEW_PX;
+    const readPng = (png) => {
+      const chunks = []; let o = 8;
+      while (o < png.length) { const len = png.readUInt32BE(o), type = png.toString('latin1', o + 4, o + 8), data = png.subarray(o + 8, o + 8 + len), crc = png.readUInt32BE(o + 8 + len); chunks.push({ type, data, goodCrc: zlib.crc32(Buffer.concat([Buffer.from(type, 'latin1'), data])) === crc }); o += 12 + len; }
+      const ih = chunks[0].data, w = ih.readUInt32BE(0), h = ih.readUInt32BE(4);
+      const raw = zlib.inflateSync(Buffer.concat(chunks.filter((c) => c.type === 'IDAT').map((c) => c.data)));
+      return { sig: png.subarray(0, 8), chunks, w, h, depth: ih[8], colour: ih[9], comp: ih[10], filt: ih[11], lace: ih[12], raw, at: (x, y) => { const q = y * (w * 3 + 1) + 1 + x * 3; return [raw[q], raw[q + 1], raw[q + 2]]; }, filterBytes: Array.from({ length: h }, (_, y) => raw[y * (w * 3 + 1)]) };
+    };
+    const hsl2rgb = (css) => { const [h, s, l] = /hsl\(([\d.]+),([\d.]+)%,([\d.]+)%\)/.exec(css).slice(1).map(Number), S = s / 100, L = l / 100, a = S * Math.min(L, 1 - L); const fn = (n) => { const k = (n + h / 30) % 12; return L - a * Math.max(-1, Math.min(k - 3, 9 - k, 1)); }; return [fn(0), fn(8), fn(4)].map((x) => Math.round(x * 255)); };
+    const png = page.identiconPng('bell'), P = readPng(png);
+    ok('the blockie as a PNG: the PNG signature, the chunks IHDR, IDAT, IEND in that order, each with the right checksum', Buffer.compare(P.sig, Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])) === 0 && P.chunks.map((c) => c.type).join(' ') === 'IHDR IDAT IEND' && P.chunks.every((c) => c.goodCrc), P.chunks.map((c) => c.type + (c.goodCrc ? '' : '!')).join(' '));
+    ok('...512 by 512, 8 bits of red, green and blue, no interlace, every row unfiltered, as many bytes as that needs', P.w === 512 && px0 === 512 && P.h === 512 && P.depth === 8 && P.colour === 2 && P.comp === 0 && P.filt === 0 && P.lace === 0 && P.raw.length === (512 * 3 + 1) * 512 && P.filterBytes.every((b) => b === 0));
+    ok('...small (a flat picture of 64 squares): under 20,000 bytes', png.length < 20000, png.length + ' bytes');
+    let wrong = '';
+    for (const seed of ['bell', 'did:keo:aaaa:bbbb', 'ADA', 'x', '']) {
+      const g = page.identicon(seed), Q = readPng(page.identiconPng(seed)), col = [g.bg, g.fg, g.spot].map(hsl2rgb);
+      for (let cy = 0; cy < 8 && !wrong; cy++) for (let cx = 0; cx < 8 && !wrong; cx++) {
+        const want = col[g.cells[cy][cx]];
+        for (const [dx, dy] of [[0, 0], [63, 0], [0, 63], [63, 63], [31, 31]]) { const got = Q.at(cx * 64 + dx, cy * 64 + dy); if (got.join() !== want.join()) { wrong = seed + ' cell ' + cx + ',' + cy + ' at ' + dx + ',' + dy + ': ' + got + ' not ' + want; break; } }
+      }
+    }
+    ok('...every square is the colour the SVG gives it (hsl turned to red, green and blue by a second formula), at its corners and middle, for five seeds', wrong === '', wrong);
+    ok('...the same seed gives the same bytes (and any capitals), another seed another picture', Buffer.compare(png, page.identiconPng('BELL')) === 0 && Buffer.compare(png, page.identiconPng('belle')) !== 0);
+    const small = readPng(page.identiconPng('bell', 64));
+    ok('...and a smaller one can be asked for: 64 by 64, each square 8 by 8 pixels, the same colours', small.w === 64 && small.h === 64 && small.at(0, 0).join() === P.at(0, 0).join() && small.at(63, 63).join() === P.at(511, 511).join() && small.chunks.every((c) => c.goodCrc));
+  }
   if (process.env.KEO_REPO) {
     // the kernel's own function, cut out of its file and run with a canvas that writes down every cell it paints
     const src = fs.readFileSync(path.join(process.env.KEO_REPO, 'kernel/core/lively/identity/PostCardUtils.js'), 'utf8');
@@ -282,13 +333,31 @@ const f = (id, value) => ({ kind: 'field', id, value });
   ok('...the second request is the made one again (same bytes)', (await call('GET', '/@plain/banner.svg')).text === plainSvg);
   ok('another name has another banner', (await call('GET', '/@quiet/banner.svg')).text !== plainSvg);
 
+  // ---- the default picture as a PNG, which a link preview needs when the person published no picture of their own
+  r = await call('GET', '/@plain/preview.png', { binary: true });
+  const prevBody = Buffer.from(await r.res.arrayBuffer());
+  ok('the preview picture of a name is the PNG of its default round picture, as a picture that cannot run, kept for an hour', r.status === 200 && r.headers.get('content-type') === 'image/png' && Buffer.compare(prevBody, page.identiconPng(plain.did)) === 0 && Number(r.headers.get('content-length')) === prevBody.length && /sandbox/.test(r.headers.get('content-security-policy')) && r.headers.get('x-content-type-options') === 'nosniff' && /max-age=3600/.test(r.headers.get('cache-control')), r.status + ' ' + r.headers.get('content-type'));
+  const pw = await viaHost('plain', '/preview.png');
+  ok('...the same on name.<host>', pw.status === 200 && Buffer.compare(pw.body, prevBody) === 0 && pw.headers['content-type'] === 'image/png');
+  const prevQuiet = Buffer.from(await (await call('GET', '/@quiet/preview.png', { binary: true })).res.arrayBuffer());
+  ok('...another name has another one, and a name nobody holds has none', Buffer.compare(prevQuiet, prevBody) !== 0 && (await call('GET', '/@nobody/preview.png')).status === 404 && (await viaHost('nobody', '/preview.png')).status === 404);
+  { const ogOf = (html, k) => { const m = new RegExp('<meta property="' + k + '" content="([^"]*)">').exec(html); return m && decode(m[1]); };
+    const local = (u) => u.replace(H.origin, H.url);   // the address the page names is the host's own name for itself; the test reaches it on the loopback port
+    const pl = (await call('GET', '/@plain')).text, bl = (await call('GET', '/@bell')).text, wl = (await viaHost('plain', '/')).body.toString(), sub = H.origin.replace('://', '://plain.');
+    ok('the page of a name with no picture names, in full, its own address and the PNG, and the address named serves that PNG', ogOf(pl, 'og:url') === H.origin + '/@plain' && ogOf(pl, 'og:image') === H.origin + '/@plain/preview.png' && ogOf(pl, 'og:image:width') === '512' && Buffer.compare(Buffer.from(await (await fetch(local(ogOf(pl, 'og:image')))).arrayBuffer()), prevBody) === 0, ogOf(pl, 'og:url') + ' ' + ogOf(pl, 'og:image'));
+    const gp = await fetch(local(ogOf(bl, 'og:image')));
+    ok('...for a name with a picture the tag names that picture in full and the host serves it as the bytes she sent', ogOf(bl, 'og:url') === H.origin + '/@bell' && ogOf(bl, 'og:image') === H.origin + '/@bell/pieces/' + hPic && gp.status === 200 && gp.headers.get('content-type') === 'image/png' && Buffer.compare(Buffer.from(await gp.arrayBuffer()), Buffer.from(ri.pictures.pic)) === 0 && ogOf(bl, 'og:image:width') === null, ogOf(bl, 'og:image'));
+    ok('...on name.<host> the addresses are on that name: the page at its root, the PNG under it', ogOf(wl, 'og:url') === sub + '/' && ogOf(wl, 'og:image') === sub + '/preview.png', ogOf(wl, 'og:url') + ' ' + ogOf(wl, 'og:image'));
+  }
+
   // ---- nothing published: the page of a name that publishes nothing
   r = await call('GET', '/@quiet');
   ok('a name that published nothing has a page that says so, with the drawn pictures', r.status === 200 && /Nothing is published here yet/.test(r.text) && /quiet@/.test(r.text) && /banner\.svg/.test(r.text));
 
   // ---- name.<host>: the same page, its pictures at the root
   let w = await viaHost('bell', '/');
-  ok('name.<host> serves the same page, its own pictures at its own root', w.status === 200 && w.body.toString() === pageHtml.split('/@bell/').join('/') && w.headers['content-security-policy'] === page.CSP);
+  const noPreview = (t) => t.replace(/<meta (?:name|property)="(?:description|og:[a-z:]+|twitter:card)" content="[^"]*">/g, '');   // the preview tags name addresses, which differ by where the page is
+  ok('name.<host> serves the same page, its own pictures at its own root', w.status === 200 && noPreview(w.body.toString()) === noPreview(pageHtml.split('/@bell/').join('/')) && w.headers['content-security-policy'] === page.CSP);
   w = await viaHost('bell', '/pieces/' + hPic);
   ok('...and the picture there is the same picture', w.status === 200 && w.headers['content-type'] === 'image/png' && Buffer.compare(w.body, Buffer.from(ri.pictures.pic)) === 0 && /sandbox/.test(w.headers['content-security-policy']));
   w = await viaHost('bell', '/manifest');
@@ -296,6 +365,22 @@ const f = (id, value) => ({ kind: 'field', id, value });
   w = await viaHost('plain', '/banner.svg');
   ok('...and the drawn banner', w.status === 200 && w.body.toString() === plainSvg && w.headers['content-type'] === 'image/svg+xml');
   ok('...a picture her manifest does not name is a 404 there, and so is a path that is none of these', (await viaHost('bell', '/pieces/' + 'a'.repeat(64))).status === 404 && (await viaHost('bell', '/pieces/' + hPic.slice(1))).status === 404 && (await viaHost('bell', '/other')).status === 404 && (await viaHost('plain', '/pieces/' + hPic)).status === 404);
+
+  // ---- HEAD: link previews and some checkers ask with HEAD first. The page and what it holds answer as they do for GET: the same status and headers, no body.
+  const headVia = (name, p) => new Promise((res, rej) => { http.request({ host: '127.0.0.1', port: H.port, path: p, method: 'HEAD', headers: { host: name + '.' + H.host } }, (rs) => { const c = []; rs.on('data', (d) => c.push(d)); rs.on('end', () => res({ status: rs.statusCode, headers: rs.headers, body: Buffer.concat(c) })); }).on('error', rej).end(); });
+  { const paths = { page: '/@bell', picture: '/@bell/pieces/' + hPic, banner: '/@bell/banner.svg', preview: '/@bell/preview.png', manifest: '/@bell/manifest' };
+    let same = true, why = '';
+    for (const [k, p] of Object.entries(paths)) {
+      const g = await call('GET', p, { binary: true }), hd = await call('HEAD', p);
+      const type = (x) => x.headers.get('content-type'), csp = (x) => x.headers.get('content-security-policy');
+      if (hd.status !== 200 || g.status !== 200 || type(hd) !== type(g) || csp(hd) !== csp(g) || hd.text !== '' || (k !== 'page' && hd.headers.get('content-length') !== g.headers.get('content-length'))) { same = false; why += k + ': HEAD ' + hd.status + ' ' + type(hd) + ' [' + hd.text.length + '] against GET ' + g.status + ' ' + type(g) + '; '; }
+    }
+    ok('HEAD on the page, her picture, the drawn banner, the preview picture and the signed data answers 200 with the type, the policy and (for the pictures) the length GET gives, and no body', same, why);
+  }
+  { const hp = await headVia('bell', '/'), hi = await headVia('bell', '/pieces/' + hPic), hv = await headVia('plain', '/preview.png');
+    ok('...the same on name.<host>', hp.status === 200 && /^text\/html/.test(hp.headers['content-type']) && hp.headers['content-security-policy'] === page.CSP && hp.body.length === 0 && hi.status === 200 && hi.headers['content-type'] === 'image/png' && hi.body.length === 0 && hv.status === 200 && hv.headers['content-type'] === 'image/png' && Number(hv.headers['content-length']) === prevBody.length && hv.body.length === 0, [hp.status, hi.status, hv.status].join(','));
+  }
+  ok('...a name nobody holds answers HEAD 404 and a path that is none of these does too', (await call('HEAD', '/@nobody')).status === 404 && (await call('HEAD', '/@nobody/preview.png')).status === 404 && (await headVia('nobody', '/')).status === 404 && (await call('HEAD', '/@bell/pieces/' + 'a'.repeat(64))).status === 404 && (await call('HEAD', '/@bell/nothing')).status === 404);
 
   // ---- the other names and the gone
   ok('a name nobody holds has no page, no banner and no picture', (await call('GET', '/@nobody')).status === 404 && (await call('GET', '/@nobody/banner.svg')).status === 404 && (await viaHost('nobody', '/banner.svg')).status === 404 && (await call('GET', '/@Bad_Name')).status === 404);
@@ -308,6 +393,9 @@ const f = (id, value) => ({ kind: 'field', id, value });
   r = await call('GET', '/@bell');
   ok('the new page says version 2 and shows neither the private bio nor the friends-only pronouns', /version 2/.test(r.text) && !/a very private sentence|she\/her|makes small loud things/.test(r.text) && /Bell/.test(r.text) && /San Francisco/.test(r.text) && !/Mission High/.test(r.text) && strays(r.text).length === 0);
   ok('...nor does the data route hold them', !/a very private sentence/.test((await call('GET', '/@bell/manifest')).text));
+  { const ogOf = (html, k) => { const m = new RegExp('<meta (?:property|name)="' + k + '" content="([^"]*)">').exec(html); return m && decode(m[1]); };
+    ok('...nor do the preview tags: the text of the card is then her address, the title still has her name, and the private words are nowhere in the head', ogOf(r.text, 'og:description') === 'bell@' + H.host && ogOf(r.text, 'description') === 'bell@' + H.host && ogOf(r.text, 'og:title') === 'Bell (bell@' + H.host + ')' && !/private sentence/.test(r.text), ogOf(r.text, 'og:description'));
+  }
 
   // ---- hostile words published through the real routes
   r = await K.publishPage(plain, 'plain', { seq: 2, payload: { displayName: '"><svg onload=alert(1)>', bio: '<script>alert(1)</script><img src=x onerror=alert(1)>', links: [{ label: '<b>', url: 'https://e.example/?a=1&b="2"' }] }, visibility: { displayName: 'anyone', bio: 'anyone', links: 'anyone' } });
@@ -327,6 +415,7 @@ const f = (id, value) => ({ kind: 'field', id, value });
   r = await call('POST', '/handles/release', { body: await K.say(gone, { purpose: hd.RELEASE_PURPOSE, name: 'gone' }) });
   ok('gone gives the name back', r.status === 200, r.text);
   ok('the page, the drawn banner and the data answer 410 for her, on both addresses', (await call('GET', '/@gone')).status === 410 && (await call('GET', '/@gone/banner.svg')).status === 410 && (await call('GET', '/@gone/manifest')).status === 410 && (await viaHost('gone', '/')).status === 410 && (await viaHost('gone', '/banner.svg')).status === 410);
+  ok('the preview picture and a HEAD answer 410 for her too, on both addresses', (await call('GET', '/@gone/preview.png')).status === 410 && (await call('HEAD', '/@gone')).status === 410 && (await call('HEAD', '/@gone/preview.png')).status === 410 && (await viaHost('gone', '/preview.png')).status === 410 && (await headVia('gone', '/')).status === 410);
   ok('bell\'s page is still there', (await call('GET', '/@bell')).status === 200);
 
   await H.close();

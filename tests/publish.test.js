@@ -71,7 +71,8 @@ const KB = 1024;
   const wr = await call('GET', '/@alice');
   // fetch may not set a Host header, so this one goes by node:http
   const viaHost = await new Promise((res) => { http.get({ host: '127.0.0.1', port: H.port, path: '/', headers: { host: 'alice.' + H.host } }, (rs) => { let t = ''; rs.on('data', (c) => { t += c; }); rs.on('end', () => res({ status: rs.statusCode, text: t })); }); });
-  ok('the page at /@alice is the very page name.<host> serves, but for where its own pictures are', viaHost.status === 200 && viaHost.text === wr.text.split('/@alice/').join('/') && wr.text.length > 40, viaHost.status + ' ' + viaHost.text.slice(0, 80));
+  const noPreview = (t) => t.replace(/<meta (?:name|property)="(?:description|og:[a-z:]+|twitter:card)" content="[^"]*">/g, '');   // the preview tags name addresses, which differ by where the page is
+  ok('the page at /@alice is the very page name.<host> serves, but for where its own pictures are and the addresses in its preview tags', viaHost.status === 200 && noPreview(viaHost.text) === noPreview(wr.text.split('/@alice/').join('/')) && wr.text.length > 40, viaHost.status + ' ' + viaHost.text.slice(0, 80));
   ok('a capital in the address finds the same page', (await call('GET', '/@Alice')).text === wr.text);
   r = await call('GET', '/@alice/manifest');
   ok('nothing is published yet: the manifest is a 404 in words', r.status === 404 && /Nothing is published/.test(r.json.error), r.text);
