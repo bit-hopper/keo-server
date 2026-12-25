@@ -189,7 +189,7 @@ const KB = 1024;
   // 5. A new manifest: the old one is served until the new one is whole; what the new one does not name is dropped
   // ================================================================================================================
   r = await publish(alice, 'alice', make(alice, { seq: 1, bio: 'other', picture: pic, banner: ban }).manifest);
-  ok('another manifest with the same number is a conflict', r.status === 409 && /different manifest with number 1/.test(r.json.error), r.text);
+  ok('another manifest with the same version is a conflict', r.status === 409 && /different manifest with version 1/.test(r.json.error), r.text);
   r = await publish(alice, 'alice', b1.manifest);
   ok('the same manifest again says it is already there', r.status === 200 && r.json.live === true && r.json.same === true && r.json.need.length === 0, r.text);
   const b2 = make(alice, { seq: 2, bio: 'a new bio', picture: pic, banner: ban });
@@ -200,7 +200,7 @@ const KB = 1024;
     r = await publish(alice, 'alice', odd);
     ok('a manifest that names a picture this host holds as another kind of picture is refused, and nothing changes', r.status === 422 && /does not fit/.test(r.json.error) && H.store.pub('alice').seq === 2 && H.store.pending('alice') === null, r.text); }
   r = await publish(alice, 'alice', b1.manifest);
-  ok('the older manifest sent again is refused, with the number that is served', r.status === 409 && /newer manifest \(number 2\)/.test(r.json.error), r.text);
+  ok('the older manifest sent again is refused, with the version that is served', r.status === 409 && /newer manifest \(version 2\)/.test(r.json.error), r.text);
   const b3 = make(alice, { seq: 3, bio: 'no banner now', picture: pic });
   const b8same = () => H.store.pub('alice').msg.hello.manifest;
   r = await publish(alice, 'alice', b3.manifest);
@@ -225,11 +225,11 @@ const KB = 1024;
   r = await publish(alice, 'alice', make(alice, { seq: 8, picture: pic, banner: ban2 }).manifest);
   const tok6 = r.json.upload.token;
   r = await publish(alice, 'alice', make(alice, { seq: 8, bio: 'x', picture: pic, banner: ban2 }).manifest);
-  ok('a different manifest with the number of the waiting one is a conflict', r.status === 409 && /being sent/.test(r.json.error), r.text);
+  ok('a different manifest with the version of the waiting one is a conflict', r.status === 409 && /being sent/.test(r.json.error), r.text);
   r = await publish(alice, 'alice', make(alice, { seq: 7, bio: 'between', picture: pic, banner: ban2 }).manifest);
-  ok('a manifest newer than the served one but older than the waiting one is refused', r.status === 409 && /newer manifest \(number 8\) is already being sent/.test(r.json.error), r.text);
+  ok('a manifest newer than the served one but older than the waiting one is refused', r.status === 409 && /newer manifest \(version 8\) is already being sent/.test(r.json.error), r.text);
   r = await publish(alice, 'alice', b4.manifest);
-  ok('a manifest older than the served one is refused', r.status === 409 && /newer manifest \(number 6\)/.test(r.json.error), r.text);
+  ok('a manifest older than the served one is refused', r.status === 409 && /newer manifest \(version 6\)/.test(r.json.error), r.text);
   r = await send('alice', hBan2, ban2, tok6);
   ok('the banner of the waiting manifest, in one chunk, makes it the served one', r.status === 200 && r.json.live === true && r.json.seq === 8 && H.store.pieces('alice').length === 2, r.text);
   ok('...and the bytes that were staged for it are gone (it is kept once, as a piece)', H.store.received('alice', hBan2) === 0 && H.store.pendingBytes('alice') === 0);
@@ -383,7 +383,7 @@ const KB = 1024;
   r = await call('GET', '/@alice/manifest');
   ok('and there is nothing published at it: the old publication did not come back', r.status === 404 && H.store.pub('alice') === null, r.text);
   r = await publish(alice, 'alice', make(alice, { seq: 1, bio: 'again' }).manifest);
-  ok('she publishes again from the number 1 (an older number than before the leaving is fine: the old data is gone)', r.status === 200 && r.json.live === true && r.json.seq === 1, r.text);
+  ok('she publishes again from the version 1 (an older version than before the leaving is fine: the old data is gone)', r.status === 200 && r.json.live === true && r.json.seq === 1, r.text);
 
   // ================================================================================================================
   // 10. Other hosts, the owner's note about the claim, and the limits of one client

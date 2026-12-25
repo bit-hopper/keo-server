@@ -40,7 +40,7 @@ const f = (id, value) => ({ kind: 'field', id, value });
   // ================================================================================================================
   const base = { name: 'bell', host: 'keo.example', did: 'did:keo:abc', base: '/@bell' };
   let h = page.render(Object.assign({ manifest: null }, base));
-  ok('nothing published: the page says so and holds the name, the address and the identity', /Nothing is published here yet/.test(h) && /<h1>bell<\/h1>/.test(h) && /bell@keo\.example/.test(h) && /did:keo:abc/.test(h) && !/number \d/.test(h));
+  ok('nothing published: the page says so and holds the name, the address and the identity', /Nothing is published here yet/.test(h) && /<h1>bell<\/h1>/.test(h) && /bell@keo\.example/.test(h) && /did:keo:abc/.test(h) && !/version \d/.test(h));
   ok('...with the default banner and a drawn round picture, no manifest link', /src="\/@bell\/banner\.svg"/.test(h) && /<div class="avatar"><svg/.test(h) && !/\/manifest/.test(h));
   ok('...and the same text on name.<host> but for where its own pictures are', page.render(Object.assign({ manifest: null }, base, { base: '' })).indexOf('src="/banner.svg"') > 0);
   ok('a page holds no script and nothing from outside: no script tag, no link tag, no frame, no form, no address that is not the host\'s own', !/<script|<link|<iframe|<form|<object|<embed/i.test(h) && !/(src|href)="https?:/i.test(h) && strays(h).length === 0, strays(h).join('; '));
@@ -56,7 +56,7 @@ const f = (id, value) => ({ kind: 'field', id, value });
   ok('...the status, the three signs, the links (two), the account and the wallet as chips', /Booked/.test(h) && /☉ ♍︎ Virgo/.test(h) && /☽ ♏︎ Scorpio/.test(h) && /↑ ♌︎ Leo/.test(h) && /↗ My site/.test(h) && /↗ example\.net\/shop\//.test(h) && /↗ github/.test(h) && /Wallet 0xab12…ab12/.test(h));
   ok('...every link opens in a new tab with no opener, no referrer, nofollow', (h.match(/<a class="chip"[^>]*>/g) || []).length === 3 && (h.match(/<a class="chip"[^>]*>/g) || []).every((a) => /rel="noopener noreferrer nofollow ugc" target="_blank"/.test(a)));
   ok('...the spotlights the person named (a label and a name each), no member list', /Spotlights/.test(h) && /<span class="lab">Bestie<\/span><span>@ada@keo\.example<\/span>/.test(h) && !/orbit/i.test(h));
-  ok('...number, time, identity and the signed data link at the foot', /number 4/.test(h) && /signed 2026-12-23 10:00 UTC/.test(h) && /<code>did:keo:abc<\/code>/.test(h) && /<a href="\/@bell\/manifest">The signed data<\/a>/.test(h));
+  ok('...version, time, identity and the signed data link at the foot', /version 4/.test(h) && /signed 2026-12-23 10:00 UTC/.test(h) && /<code>did:keo:abc<\/code>/.test(h) && /<a href="\/@bell\/manifest">The signed data<\/a>/.test(h));
   ok('...and again only the allowed tags and attributes', strays(h).length === 0, strays(h).join('; '));
   ok('...the sky, the map, postcards and worlds, which no manifest holds, are not drawn', !/postcard|world|sky|map/i.test(h.replace(/<style>[\s\S]*<\/style>/, '')));
 
@@ -246,7 +246,7 @@ const f = (id, value) => ({ kind: 'field', id, value });
   r = await call('GET', '/@bell');
   const pageHtml = r.text;
   ok('her page is HTML, with the policy of a page and nothing else that could run', r.status === 200 && /^text\/html; charset=utf-8$/.test(r.headers.get('content-type')) && r.headers.get('content-security-policy') === page.CSP && r.headers.get('x-content-type-options') === 'nosniff' && r.headers.get('referrer-policy') === 'no-referrer' && r.headers.get('cache-control') === 'no-store' && !/script-src|unsafe-eval|unsafe-inline.*script/.test(r.headers.get('content-security-policy')), JSON.stringify([...r.headers]));
-  ok('...it shows what she published', /<h1>Bell<\/h1>/.test(pageHtml) && /she\/her/.test(pageHtml) && /makes small loud things/.test(pageHtml) && /Mission High/.test(pageHtml) && /number 1/.test(pageHtml) && /<code>/.test(pageHtml) && pageHtml.indexOf(bell.did) > 0 && strays(pageHtml).length === 0, strays(pageHtml).join('; '));
+  ok('...it shows what she published', /<h1>Bell<\/h1>/.test(pageHtml) && /she\/her/.test(pageHtml) && /makes small loud things/.test(pageHtml) && /Mission High/.test(pageHtml) && /version 1/.test(pageHtml) && /<code>/.test(pageHtml) && pageHtml.indexOf(bell.did) > 0 && strays(pageHtml).length === 0, strays(pageHtml).join('; '));
   ok('...with her own picture and banner (the pieces she sent), not the defaults', pageHtml.indexOf('/@bell/pieces/' + hPic) > 0 && pageHtml.indexOf('/@bell/pieces/' + hBan) > 0 && !/banner\.svg/.test(pageHtml) && !/<div class="avatar"><svg/.test(pageHtml));
   for (const [what, hash, bytes] of [['picture', hPic, ri.pictures.pic], ['banner', hBan, ri.pictures.ban]]) {
     const pr = await call('GET', '/@bell/pieces/' + hash, { binary: true });
@@ -293,7 +293,7 @@ const f = (id, value) => ({ kind: 'field', id, value });
   r = await K.publishPage(bell, 'bell', { seq: 2, payload: Object.assign({}, ri.payload, { bio: 'a very private sentence' }), visibility: Object.assign({}, ri.visibility, { bio: 'private', pronouns: 'friends' }), badges: ri.badges.slice(0, 1) });
   ok('she publishes again with her bio private and her pronouns for friends', r.status === 200 && r.json.live === true && r.json.seq === 2, r.text);
   r = await call('GET', '/@bell');
-  ok('the new page says number 2 and shows neither the private bio nor the friends-only pronouns', /number 2/.test(r.text) && !/a very private sentence|she\/her|makes small loud things/.test(r.text) && /Bell/.test(r.text) && /San Francisco/.test(r.text) && !/Mission High/.test(r.text) && strays(r.text).length === 0);
+  ok('the new page says version 2 and shows neither the private bio nor the friends-only pronouns', /version 2/.test(r.text) && !/a very private sentence|she\/her|makes small loud things/.test(r.text) && /Bell/.test(r.text) && /San Francisco/.test(r.text) && !/Mission High/.test(r.text) && strays(r.text).length === 0);
   ok('...nor does the data route hold them', !/a very private sentence/.test((await call('GET', '/@bell/manifest')).text));
 
   // ---- hostile words published through the real routes
