@@ -172,6 +172,12 @@ const noise = (w, h, sigma, seed) => {   // a photograph-like picture: smooth co
     ok('a banner that says it is 100000 pixels square and a "picture" that is not one are left out at once: the lines and the blockie are drawn', rr.parts.banner === 'lines' && rr.parts.avatar === 'blockie' && rr.ms < 3000, JSON.stringify(rr.parts) + ' ' + rr.ms);
     const bytes = draw(null, { avatar: Buffer.from('not a picture at all'), manifest: make({ displayName: 'Ada', avatarUrl: dataUrl('image/jpeg', jpg) }).man });
     ok('...bytes that are not the picture the manifest names give a plain disc, not a failure', bytes.parts.avatar === 'unread');
+    // the pixel cap (4 megapixels, a memory cap) at the card: a flat picture is a few KB of bytes that the manifest takes, so a card can be asked to decode a very large one
+    const flat = (w, h) => Buffer.from(codec.pngEncode(w, h, Buffer.alloc(w * h * 3, 150)));
+    const over = draw(make({ displayName: 'Ada', avatarUrl: dataUrl('image/png', flat(2001, 2000)), bannerUrl: dataUrl('image/png', flat(2001, 2000)) }, []));
+    ok('a picture and a banner of 2001 x 2000 (over 4 megapixels) are left out: a plain disc and the page\'s own lines, the card still drawn', over.parts.avatar === 'unread' && over.parts.banner === 'lines' && over.px.w === 1200 && over.px.h === 630, JSON.stringify(over.parts));
+    const edge = draw(make({ displayName: 'Ada', avatarUrl: dataUrl('image/png', flat(2000, 2000)), bannerUrl: dataUrl('image/png', flat(2000, 2000)) }, []));
+    ok('...and the same two at exactly 2000 x 2000 are read and drawn', edge.parts.avatar === 'picture' && edge.parts.banner === 'picture', JSON.stringify(edge.parts));
   }
 
   // ================================================================================================================

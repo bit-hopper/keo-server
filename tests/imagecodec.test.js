@@ -120,6 +120,25 @@ ok('crc32 of the standard test string', codec.crc32(Buffer.from('123456789')) ==
     const huge = Buffer.concat([sig, chunk('IHDR', ihdr), chunk('IDAT', zlib.deflateSync(Buffer.alloc(10))), chunk('IEND', Buffer.alloc(0))]);
     const t0 = Date.now(), e = throws(() => codec.pngDecode(huge));
     ok('a PNG that claims 60000 x 60000 is refused as too large', e instanceof Error && /too large/.test(e.message) && Date.now() - t0 < 200, e && e.message);
+  {   // the pixel cap by itself (both sides are under the side limit): 4 megapixels, a memory cap, exact at the edge
+    const hdr = (w, h) => { const i = Buffer.alloc(13); i.writeUInt32BE(w, 0); i.writeUInt32BE(h, 4); i[8] = 8; i[9] = 2; return Buffer.concat([sig, chunk('IHDR', i), chunk('IDAT', zlib.deflateSync(Buffer.alloc(10))), chunk('IEND', Buffer.alloc(0))]); };
+    ok('the cap the reader holds is 4 megapixels and 4096 on a side', codec.MAX_PIXELS === 4000000 && codec.MAX_SIDE === 4096, codec.MAX_PIXELS + ' ' + codec.MAX_SIDE);
+    let t0 = Date.now(), e = throws(() => codec.pngDecode(hdr(2001, 2000)));
+    ok('a PNG of 2001 x 2000 (one column over 4 megapixels) is refused as too large, at once', e instanceof Error && /too large/.test(e.message) && Date.now() - t0 < 200, e && e.message);
+    e = throws(() => codec.pngDecode(hdr(4000, 1001)));
+    ok('...a wide one of 4000 x 1001 too', e instanceof Error && /too large/.test(e.message), e && e.message);
+    e = throws(() => codec.pngDecode(hdr(2000, 2000)));
+    ok('a PNG of exactly 2000 x 2000 passes the size check (it fails later for its data, not for its size)', e instanceof Error && !/too large|no size/.test(e.message), e && e.message);
+    e = throws(() => codec.pngDecode(hdr(4096, 976)));
+    ok('...and 4096 x 976, the widest that fits', e instanceof Error && !/too large|no size/.test(e.message), e && e.message);
+    e = throws(() => codec.pngDecode(hdr(5000, 100)));
+    ok('a long thin PNG of 5000 x 100 (half a megapixel, but over 4096 on a side) is refused as too large: the side limit stands on its own', e instanceof Error && /too large/.test(e.message), e && e.message);
+    e = throws(() => codec.pngDecode(hdr(4096, 100)));
+    ok('...and 4096 x 100 is not refused for its size', e instanceof Error && !/too large|no size/.test(e.message), e && e.message);
+    const flat = Buffer.alloc(2000 * 2000 * 3, 120);
+    let img4 = null; e = throws(() => { img4 = codec.pngDecode(Buffer.from(codec.pngEncode(2000, 2000, flat))); });
+    ok('a real 2000 x 2000 PNG (exactly 4 megapixels) is read whole', e === null && img4.w === 2000 && img4.h === 2000 && img4.rgba.length === 2000 * 2000 * 4 && img4.rgba[0] === 120 && img4.rgba[3] === 255, e ? e.message : img4 && (img4.w + 'x' + img4.h));
+  }
     ihdr.writeUInt32BE(0, 0);
     refuses('a PNG with no width', () => codec.pngDecode(Buffer.concat([sig, chunk('IHDR', ihdr), chunk('IDAT', zlib.deflateSync(Buffer.alloc(10))), chunk('IEND', Buffer.alloc(0))])), 'no size');
   }
@@ -170,6 +189,8 @@ const fx = fs.readFileSync(path.join(__dirname, 'helpers', 'avatar-fixture.jpg')
   refuses('a JPEG of 12 bits', () => codec.jpegDecode(patch(4, 12)), '8 bits');
   refuses('a JPEG of four colours', () => codec.jpegDecode(patch(9, 4)), 'colours');
   { const b = Buffer.from(fx); b.writeUInt16BE(60000, sof + 5); b.writeUInt16BE(60000, sof + 7); const t0 = Date.now(), e = throws(() => codec.jpegDecode(b)); ok('a JPEG that claims 60000 x 60000 is refused as too large, quickly', e instanceof Error && /too large/.test(e.message) && Date.now() - t0 < 200, e && e.message); }
+  { const b = Buffer.from(fx); b.writeUInt16BE(2000, sof + 5); b.writeUInt16BE(2001, sof + 7); const e = throws(() => codec.jpegDecode(b)); ok('a JPEG that claims 2001 x 2000 (over 4 megapixels, both sides under the limit) is refused as too large', e instanceof Error && /too large/.test(e.message), e && e.message);
+    const c = Buffer.from(fx); c.writeUInt16BE(2000, sof + 5); c.writeUInt16BE(2000, sof + 7); const e2 = throws(() => codec.jpegDecode(c)); ok('...and one of exactly 2000 x 2000 passes the size check (it fails later, for its data)', e2 instanceof Error && !/too large|no size/.test(e2.message), e2 && e2.message); }
   { const b = Buffer.from(fx); b.writeUInt16BE(0, sof + 5); refuses('a JPEG with no height', () => codec.jpegDecode(b), 'no size'); }
   refuses('not a JPEG', () => codec.jpegDecode(Buffer.from('nothing here at all')), 'not a JPEG');
   refuses('a JPEG with only its first two bytes', () => codec.jpegDecode(Buffer.from([0xff, 0xd8])));
