@@ -6,6 +6,8 @@
 const fs = require('fs'), path = require('path'), http = require('http'), zlib = require('zlib');
 const { ok, done } = require('./helpers/check.js');
 const page = require('../lib/page.js');
+const previewimage = require('../lib/previewimage.js');
+const codec = require('../lib/imagecodec.js');
 const M = require('../vendor/keo-manifest.js');
 const { makePublish } = require('../lib/publish.js');
 const { kit, richInput, png, dataUrl } = require('./helpers/pagekit.js');
@@ -100,25 +102,24 @@ const f = (id, value) => ({ kind: 'field', id, value });
   // ---- the tags a link preview reads (a chat app or a feed fetches the page and reads these): a title, a short text, the address and a picture, only what the page shows
   { const pv = (html) => { const o = {}; (html.match(/<meta (?:name|property)="[^"]*" content="[^"]*">/g) || []).forEach((t) => { const m = /<meta (name|property)="([^"]*)" content="([^"]*)">/.exec(t); if (/^(og:|twitter:|description$)/.test(m[2])) o[m[2]] = { kind: m[1], value: decode(m[3]) }; }); return o; };
     const val = (o, k) => o[k] && o[k].value;
-    const pic = rich.items.find((i) => i.kind === 'picture').hash;
     let t = pv(page.render(Object.assign({ manifest: rich }, base)));
-    ok('a link preview: the title is the name with the address, the text is the bio on one line, it is a profile, and the card is the small square one', val(t, 'og:title') === 'Bell (bell@keo.example)' && val(t, 'og:description') === 'artist makes small loud things' && val(t, 'description') === val(t, 'og:description') && val(t, 'og:type') === 'profile' && val(t, 'twitter:card') === 'summary' && val(t, 'og:site_name') === 'keo.example', JSON.stringify(t).slice(0, 500));
-    ok('...the address is the full address of the page and the picture is hers, by its full address, with no size said (the host does not know it)', val(t, 'og:url') === 'https://keo.example/@bell' && val(t, 'og:image') === 'https://keo.example/@bell/pieces/' + pic && !t['og:image:width'] && !t['og:image:height'] && val(t, 'og:image:alt') === 'Picture of Bell', JSON.stringify(t).slice(0, 500));
+    ok('a link preview: the title is the name with the address, the text is the bio on one line, it is a profile, and the card is the wide one', val(t, 'og:title') === 'Bell (bell@keo.example)' && val(t, 'og:description') === 'artist makes small loud things' && val(t, 'description') === val(t, 'og:description') && val(t, 'og:type') === 'profile' && val(t, 'twitter:card') === 'summary_large_image' && val(t, 'og:site_name') === 'keo.example', JSON.stringify(t).slice(0, 500));
+    ok('...the address is the full address of the page and the picture is the one the host draws of her header (not her own picture), by its full address with the version of the page, with its type and its size 1200 by 630 said', val(t, 'og:url') === 'https://keo.example/@bell' && val(t, 'og:image') === 'https://keo.example/@bell/preview.png?v=4' && val(t, 'og:image:type') === 'image/png' && val(t, 'og:image:width') === '1200' && val(t, 'og:image:height') === '630' && val(t, 'og:image:alt') === 'The top of the page of Bell, bell@keo.example' && !/\/pieces\//.test(JSON.stringify(t)), JSON.stringify(t).slice(0, 500));
     ok('...the og: tags are written with property and the others with name', Object.keys(t).length >= 9 && Object.keys(t).every((k) => t[k].kind === (k.indexOf('og:') === 0 ? 'property' : 'name')), Object.keys(t).join(','));
     t = pv(page.render(Object.assign({ manifest: mk([f('displayName', 'Ada')]) }, base)));
-    ok('with no picture of her own the picture is the PNG of the default one, with its size said; a name and no bio gives the address as the text', val(t, 'og:image') === 'https://keo.example/@bell/preview.png' && val(t, 'og:image:width') === '512' && val(t, 'og:image:height') === '512' && val(t, 'og:title') === 'Ada (bell@keo.example)' && val(t, 'og:description') === 'bell@keo.example', JSON.stringify(t).slice(0, 500));
+    ok('with no picture of her own the picture is the same drawn one (at the version of her manifest); a name and no bio gives the address as the text', val(t, 'og:image') === 'https://keo.example/@bell/preview.png?v=1' && val(t, 'og:image:width') === '1200' && val(t, 'og:image:height') === '630' && val(t, 'og:title') === 'Ada (bell@keo.example)' && val(t, 'og:description') === 'bell@keo.example', JSON.stringify(t).slice(0, 500));
     t = pv(page.render(Object.assign({ manifest: null }, base)));
-    ok('a name with nothing published says it is a held name, and has the default picture', val(t, 'og:title') === 'bell@keo.example' && val(t, 'og:description') === 'A name held on keo.example.' && val(t, 'og:image') === 'https://keo.example/@bell/preview.png', JSON.stringify(t).slice(0, 400));
+    ok('a name with nothing published says it is a held name, and has the picture too, at version 0', val(t, 'og:title') === 'bell@keo.example' && val(t, 'og:description') === 'A name held on keo.example.' && val(t, 'og:image') === 'https://keo.example/@bell/preview.png?v=0', JSON.stringify(t).slice(0, 400));
     t = pv(page.render(Object.assign({ manifest: rich }, base, { base: '', origin: 'https://bell.keo.example' })));
-    ok('on name.<host> the addresses are that name\'s own: the page at its root, the picture under it', val(t, 'og:url') === 'https://bell.keo.example/' && val(t, 'og:image') === 'https://bell.keo.example/pieces/' + pic, JSON.stringify(t).slice(0, 400));
+    ok('on name.<host> the addresses are that name\'s own: the page at its root, the picture under it', val(t, 'og:url') === 'https://bell.keo.example/' && val(t, 'og:image') === 'https://bell.keo.example/preview.png?v=4', JSON.stringify(t).slice(0, 400));
     t = pv(page.render({ name: 'bell', host: 'keo.example', did: 'did:keo:abc', base: '/@bell', manifest: rich }));
-    ok('given no origin the tags carry no address (a path would lead nowhere from another site) but the words are there', !t['og:url'] && !t['og:image'] && !t['og:image:alt'] && val(t, 'og:title') === 'Bell (bell@keo.example)' && val(t, 'twitter:card') === 'summary', JSON.stringify(t).slice(0, 400));
+    ok('given no origin the tags carry no address (a path would lead nowhere from another site) but the words are there', !t['og:url'] && !t['og:image'] && !t['og:image:alt'] && !t['og:image:width'] && val(t, 'og:title') === 'Bell (bell@keo.example)' && val(t, 'twitter:card') === 'summary_large_image', JSON.stringify(t).slice(0, 400));
     t = pv(page.render(Object.assign({ manifest: mk([f('bio', Array(20).fill('lorem  ipsum').join('\n'))]) }, base)));
     const dsc = val(t, 'og:description');
     ok('a long bio is cut to a line of at most 200 characters with an ellipsis, its line breaks and runs of spaces made single spaces', Array.from(dsc).length <= 200 && Array.from(dsc).length >= 190 && dsc.endsWith('…') && dsc.startsWith('lorem ipsum lorem ipsum') && !/\s\s|\n/.test(dsc), dsc.length + ' ' + JSON.stringify(dsc.slice(0, 60)));
     const bad = '<b>"\'&</b>';
     const hb = page.render(Object.assign({ manifest: mk([f('displayName', bad), f('bio', bad + bad)]) }, base)); t = pv(hb);
-    ok('hostile words in the name and the bio are text in the tags: read back they are what was written, and no tag or quote got out of an attribute', val(t, 'og:title') === bad + ' (bell@keo.example)' && val(t, 'og:description') === bad + bad && val(t, 'og:image:alt') === 'Picture of ' + bad && [...hb.matchAll(/content="([^"]*)"/g)].every((m) => !/[<>]/.test(m[1])) && strays(hb).length === 0, JSON.stringify(t).slice(0, 300) + ' ' + strays(hb).join('; '));
+    ok('hostile words in the name and the bio are text in the tags: read back they are what was written, and no tag or quote got out of an attribute', val(t, 'og:title') === bad + ' (bell@keo.example)' && val(t, 'og:description') === bad + bad && val(t, 'og:image:alt') === 'The top of the page of ' + bad + ', bell@keo.example' && [...hb.matchAll(/content="([^"]*)"/g)].every((m) => !/[<>]/.test(m[1])) && strays(hb).length === 0, JSON.stringify(t).slice(0, 300) + ' ' + strays(hb).join('; '));
   }
 
   // ---- a name with nothing written: the name from the host stands in; a manifest of badges only
@@ -197,33 +198,6 @@ const f = (id, value) => ({ kind: 'field', id, value });
   const idn = page.identicon('bell');
   ok('the blockie is 8 by 8, mirrored, of three kinds of cell, the same every time and for any capitals', idn.cells.length === 8 && idn.cells.every((r) => r.length === 8 && r.every((v, c) => v === r[7 - c] && v >= 0 && v <= 2)) && JSON.stringify(page.identicon('BELL')) === JSON.stringify(idn) && page.identiconSvg('bell') === page.identiconSvg('bell') && page.identiconSvg('bell') !== page.identiconSvg('belle'));
   ok('...as an SVG with no script', /^<svg xmlns="http:\/\/www\.w3\.org\/2000\/svg" viewBox="0 0 8 8"/.test(page.identiconSvg('bell')) && !/<script|href=|onload/.test(page.identiconSvg('bell')));
-  { // the same blockie as a PNG: read back here by a second reader (zlib's own checksum, an inflate, and another way to turn hsl() into red, green and blue)
-    const px0 = page.PREVIEW_PX;
-    const readPng = (png) => {
-      const chunks = []; let o = 8;
-      while (o < png.length) { const len = png.readUInt32BE(o), type = png.toString('latin1', o + 4, o + 8), data = png.subarray(o + 8, o + 8 + len), crc = png.readUInt32BE(o + 8 + len); chunks.push({ type, data, goodCrc: zlib.crc32(Buffer.concat([Buffer.from(type, 'latin1'), data])) === crc }); o += 12 + len; }
-      const ih = chunks[0].data, w = ih.readUInt32BE(0), h = ih.readUInt32BE(4);
-      const raw = zlib.inflateSync(Buffer.concat(chunks.filter((c) => c.type === 'IDAT').map((c) => c.data)));
-      return { sig: png.subarray(0, 8), chunks, w, h, depth: ih[8], colour: ih[9], comp: ih[10], filt: ih[11], lace: ih[12], raw, at: (x, y) => { const q = y * (w * 3 + 1) + 1 + x * 3; return [raw[q], raw[q + 1], raw[q + 2]]; }, filterBytes: Array.from({ length: h }, (_, y) => raw[y * (w * 3 + 1)]) };
-    };
-    const hsl2rgb = (css) => { const [h, s, l] = /hsl\(([\d.]+),([\d.]+)%,([\d.]+)%\)/.exec(css).slice(1).map(Number), S = s / 100, L = l / 100, a = S * Math.min(L, 1 - L); const fn = (n) => { const k = (n + h / 30) % 12; return L - a * Math.max(-1, Math.min(k - 3, 9 - k, 1)); }; return [fn(0), fn(8), fn(4)].map((x) => Math.round(x * 255)); };
-    const png = page.identiconPng('bell'), P = readPng(png);
-    ok('the blockie as a PNG: the PNG signature, the chunks IHDR, IDAT, IEND in that order, each with the right checksum', Buffer.compare(P.sig, Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])) === 0 && P.chunks.map((c) => c.type).join(' ') === 'IHDR IDAT IEND' && P.chunks.every((c) => c.goodCrc), P.chunks.map((c) => c.type + (c.goodCrc ? '' : '!')).join(' '));
-    ok('...512 by 512, 8 bits of red, green and blue, no interlace, every row unfiltered, as many bytes as that needs', P.w === 512 && px0 === 512 && P.h === 512 && P.depth === 8 && P.colour === 2 && P.comp === 0 && P.filt === 0 && P.lace === 0 && P.raw.length === (512 * 3 + 1) * 512 && P.filterBytes.every((b) => b === 0));
-    ok('...small (a flat picture of 64 squares): under 20,000 bytes', png.length < 20000, png.length + ' bytes');
-    let wrong = '';
-    for (const seed of ['bell', 'did:keo:aaaa:bbbb', 'ADA', 'x', '']) {
-      const g = page.identicon(seed), Q = readPng(page.identiconPng(seed)), col = [g.bg, g.fg, g.spot].map(hsl2rgb);
-      for (let cy = 0; cy < 8 && !wrong; cy++) for (let cx = 0; cx < 8 && !wrong; cx++) {
-        const want = col[g.cells[cy][cx]];
-        for (const [dx, dy] of [[0, 0], [63, 0], [0, 63], [63, 63], [31, 31]]) { const got = Q.at(cx * 64 + dx, cy * 64 + dy); if (got.join() !== want.join()) { wrong = seed + ' cell ' + cx + ',' + cy + ' at ' + dx + ',' + dy + ': ' + got + ' not ' + want; break; } }
-      }
-    }
-    ok('...every square is the colour the SVG gives it (hsl turned to red, green and blue by a second formula), at its corners and middle, for five seeds', wrong === '', wrong);
-    ok('...the same seed gives the same bytes (and any capitals), another seed another picture', Buffer.compare(png, page.identiconPng('BELL')) === 0 && Buffer.compare(png, page.identiconPng('belle')) !== 0);
-    const small = readPng(page.identiconPng('bell', 64));
-    ok('...and a smaller one can be asked for: 64 by 64, each square 8 by 8 pixels, the same colours', small.w === 64 && small.h === 64 && small.at(0, 0).join() === P.at(0, 0).join() && small.at(63, 63).join() === P.at(511, 511).join() && small.chunks.every((c) => c.goodCrc));
-  }
   if (process.env.KEO_REPO) {
     // the kernel's own function, cut out of its file and run with a canvas that writes down every cell it paints
     const src = fs.readFileSync(path.join(process.env.KEO_REPO, 'kernel/core/lively/identity/PostCardUtils.js'), 'utf8');
@@ -333,21 +307,31 @@ const f = (id, value) => ({ kind: 'field', id, value });
   ok('...the second request is the made one again (same bytes)', (await call('GET', '/@plain/banner.svg')).text === plainSvg);
   ok('another name has another banner', (await call('GET', '/@quiet/banner.svg')).text !== plainSvg);
 
-  // ---- the default picture as a PNG, which a link preview needs when the person published no picture of their own
+  // ---- the picture a link preview shows: the page's header drawn as one 1200 x 630 PNG (what is drawn is looked at in tests/previewimage.test.js, how it is kept and limited in
+  // tests/preview.test.js; this is that the route answers, on both addresses, and that the tags lead to it)
+  const pngInfo = (b) => ({ sig: b.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])), w: b.readUInt32BE(16), h: b.readUInt32BE(20), depth: b[24], colour: b[25], ilace: b[28] });
   r = await call('GET', '/@plain/preview.png', { binary: true });
-  const prevBody = Buffer.from(await r.res.arrayBuffer());
-  ok('the preview picture of a name is the PNG of its default round picture, as a picture that cannot run, kept for an hour', r.status === 200 && r.headers.get('content-type') === 'image/png' && Buffer.compare(prevBody, page.identiconPng(plain.did)) === 0 && Number(r.headers.get('content-length')) === prevBody.length && /sandbox/.test(r.headers.get('content-security-policy')) && r.headers.get('x-content-type-options') === 'nosniff' && /max-age=3600/.test(r.headers.get('cache-control')), r.status + ' ' + r.headers.get('content-type'));
+  const prevBody = Buffer.from(await r.res.arrayBuffer()), pi = pngInfo(prevBody);
+  ok('the preview picture of a name is a PNG of 1200 by 630 (8 bits, red green blue, no interlace), under the budget, as a picture that cannot run, kept for an hour, open to any page', r.status === 200 && r.headers.get('content-type') === 'image/png' && pi.sig && pi.w === 1200 && pi.h === 630 && pi.depth === 8 && pi.colour === 2 && pi.ilace === 0 && prevBody.length <= previewimage.BUDGET && Number(r.headers.get('content-length')) === prevBody.length && /sandbox/.test(r.headers.get('content-security-policy')) && r.headers.get('x-content-type-options') === 'nosniff' && /max-age=3600/.test(r.headers.get('cache-control')) && r.headers.get('access-control-allow-origin') === '*', r.status + ' ' + r.headers.get('content-type') + ' ' + JSON.stringify(pi));
   const pw = await viaHost('plain', '/preview.png');
-  ok('...the same on name.<host>', pw.status === 200 && Buffer.compare(pw.body, prevBody) === 0 && pw.headers['content-type'] === 'image/png');
+  ok('...the same bytes on name.<host>', pw.status === 200 && Buffer.compare(pw.body, prevBody) === 0 && pw.headers['content-type'] === 'image/png');
   const prevQuiet = Buffer.from(await (await call('GET', '/@quiet/preview.png', { binary: true })).res.arrayBuffer());
-  ok('...another name has another one, and a name nobody holds has none', Buffer.compare(prevQuiet, prevBody) !== 0 && (await call('GET', '/@nobody/preview.png')).status === 404 && (await viaHost('nobody', '/preview.png')).status === 404);
-  { const ogOf = (html, k) => { const m = new RegExp('<meta property="' + k + '" content="([^"]*)">').exec(html); return m && decode(m[1]); };
+  ok('...another name has another one, and a name nobody holds has none', Buffer.compare(prevQuiet, prevBody) !== 0 && pngInfo(prevQuiet).w === 1200 && (await call('GET', '/@nobody/preview.png')).status === 404 && (await viaHost('nobody', '/preview.png')).status === 404);
+  const prevBell = Buffer.from(await (await call('GET', '/@bell/preview.png', { binary: true })).res.arrayBuffer());
+  { // her own picture and banner are in it: the picture's middle is at the middle of the round picture, the banner's colours across the strip (the pictures the test made, read at flat places)
+    const px = codec.pngDecode(prevBell), at = (x, y) => Array.from(px.rgba.subarray((y * px.w + x) * 4, (y * px.w + x) * 4 + 3));
+    const near = (a, b, d) => a.every((v, i) => Math.abs(v - b[i]) <= d);
+    // the picture is [60 + x/4, 150 + y/8, 230 - x/8] over its 240 pixels, cut round and shown 200 wide: its middle is [90,165,215]
+    const mid = at(164, 298), banMid = (x, y) => { const k = 300 / 168, sx = Math.floor((1200 - 1200 / k) / 2 + x / k), sy = Math.floor(y / k); return [250 - (sy >> 1), 200 + ((sx >> 6) & 7) * 6, 215 + (((sx + sy) >> 5) & 3) * 8]; };
+    const spots = [[300, 40], [700, 60], [1100, 120], [450, 250]];
+    ok('...with her picture in the round place and her banner across the top (the test pictures read at five places, each within 10 of 255 in every colour)', near(mid, [90, 165, 215], 10) && spots.every(([x, y]) => near(at(x, y), banMid(x, y), 10)), JSON.stringify({ mid, spots: spots.map(([x, y]) => [at(x, y), banMid(x, y)]) }));
+  }
+  { const ogOf = (html, k) => { const m = new RegExp('<meta (?:property|name)="' + k + '" content="([^"]*)">').exec(html); return m && decode(m[1]); };
     const local = (u) => u.replace(H.origin, H.url);   // the address the page names is the host's own name for itself; the test reaches it on the loopback port
     const pl = (await call('GET', '/@plain')).text, bl = (await call('GET', '/@bell')).text, wl = (await viaHost('plain', '/')).body.toString(), sub = H.origin.replace('://', '://plain.');
-    ok('the page of a name with no picture names, in full, its own address and the PNG, and the address named serves that PNG', ogOf(pl, 'og:url') === H.origin + '/@plain' && ogOf(pl, 'og:image') === H.origin + '/@plain/preview.png' && ogOf(pl, 'og:image:width') === '512' && Buffer.compare(Buffer.from(await (await fetch(local(ogOf(pl, 'og:image')))).arrayBuffer()), prevBody) === 0, ogOf(pl, 'og:url') + ' ' + ogOf(pl, 'og:image'));
-    const gp = await fetch(local(ogOf(bl, 'og:image')));
-    ok('...for a name with a picture the tag names that picture in full and the host serves it as the bytes she sent', ogOf(bl, 'og:url') === H.origin + '/@bell' && ogOf(bl, 'og:image') === H.origin + '/@bell/pieces/' + hPic && gp.status === 200 && gp.headers.get('content-type') === 'image/png' && Buffer.compare(Buffer.from(await gp.arrayBuffer()), Buffer.from(ri.pictures.pic)) === 0 && ogOf(bl, 'og:image:width') === null, ogOf(bl, 'og:image'));
-    ok('...on name.<host> the addresses are on that name: the page at its root, the PNG under it', ogOf(wl, 'og:url') === sub + '/' && ogOf(wl, 'og:image') === sub + '/preview.png', ogOf(wl, 'og:url') + ' ' + ogOf(wl, 'og:image'));
+    ok('the page of a name names, in full, its own address and the picture with its version, its size and the wide card, and the address named serves that picture', ogOf(pl, 'og:url') === H.origin + '/@plain' && ogOf(pl, 'og:image') === H.origin + '/@plain/preview.png?v=1' && ogOf(pl, 'og:image:width') === '1200' && ogOf(pl, 'og:image:height') === '630' && ogOf(pl, 'og:image:type') === 'image/png' && ogOf(pl, 'twitter:card') === 'summary_large_image' && Buffer.compare(Buffer.from(await (await fetch(local(ogOf(pl, 'og:image')))).arrayBuffer()), prevBody) === 0, ogOf(pl, 'og:url') + ' ' + ogOf(pl, 'og:image'));
+    ok('...a name with a picture of its own names the drawn picture too (hers is IN it), never her own picture, and the host serves it as the same bytes', ogOf(bl, 'og:url') === H.origin + '/@bell' && ogOf(bl, 'og:image') === H.origin + '/@bell/preview.png?v=1' && !/pieces/.test(ogOf(bl, 'og:image')) && Buffer.compare(Buffer.from(await (await fetch(local(ogOf(bl, 'og:image')))).arrayBuffer()), prevBell) === 0, ogOf(bl, 'og:image'));
+    ok('...on name.<host> the addresses are on that name: the page at its root, the picture under it', ogOf(wl, 'og:url') === sub + '/' && ogOf(wl, 'og:image') === sub + '/preview.png?v=1', ogOf(wl, 'og:url') + ' ' + ogOf(wl, 'og:image'));
   }
 
   // ---- nothing published: the page of a name that publishes nothing

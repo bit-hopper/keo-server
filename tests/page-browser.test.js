@@ -115,25 +115,29 @@ const CONTRAST = `(sel) => {
       ok('hostile: the web link is kept as written', m.links.length === 1 && m.links[0] === 'https://e.example/?a=1&b="2"', JSON.stringify(m.links));
       await ctx.close(); }
 
-    // ---- the preview picture: the PNG the host makes of the default round picture is the picture the page draws itself, as this browser sees the two. The page's own policy
-    // does not allow a picture from a data: address, so both are loaded on a blank page of this browser from what the test fetched.
+    // ---- the preview picture: the round picture in the card the host draws for a name that published none is the blockie the page draws itself, as this browser sees the two
+    // (the card is 1200 by 630; its round picture is 200 across with its middle at 164, 298). The page's own policy does not allow a picture from a data: address, so both are
+    // loaded on a blank page of this browser from what the test fetched. The cells that lie well inside the circle are compared at their middles.
     { const html = await (await fetch(K.H.url + '/@blank')).text();
-      const svgText = /<div class="avatar">(<svg[\s\S]*?<\/svg>)<\/div>/.exec(html)[1].replace('<svg ', '<svg width="512" height="512" ');
+      const svgText = /<div class="avatar">(<svg[\s\S]*?<\/svg>)<\/div>/.exec(html)[1].replace('<svg ', '<svg width="200" height="200" ');
       const pngB64 = Buffer.from(await (await fetch(K.H.url + '/@blank/preview.png')).arrayBuffer()).toString('base64');
       const ctx = await browser.newContext({ viewport: { width: 800, height: 600 } });
       const page = await ctx.newPage();
       const m = await page.evaluate(async (arg) => {
         const load = (src) => new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = () => rej(new Error('did not load')); i.src = src; });
         const sv = await load('data:image/svg+xml;charset=utf-8,' + encodeURIComponent(arg.svgText)), pn = await load('data:image/png;base64,' + arg.pngB64);
-        const draw = (img) => { const c = document.createElement('canvas'); c.width = 512; c.height = 512; const g = c.getContext('2d'); g.drawImage(img, 0, 0, 512, 512); return g; };
-        const A = draw(sv), B = draw(pn); let worst = 0, n = 0;
-        for (let cy = 0; cy < 8; cy++) for (let cx = 0; cx < 8; cx++) for (const d of [[8, 8], [32, 32], [56, 56]]) {
-          const p = A.getImageData(cx * 64 + d[0], cy * 64 + d[1], 1, 1).data, q = B.getImageData(cx * 64 + d[0], cy * 64 + d[1], 1, 1).data;
+        const A = document.createElement('canvas'); A.width = 200; A.height = 200; const ga = A.getContext('2d'); ga.drawImage(sv, 0, 0, 200, 200);
+        const B = document.createElement('canvas'); B.width = pn.naturalWidth; B.height = pn.naturalHeight; const gb = B.getContext('2d'); gb.drawImage(pn, 0, 0);
+        let worst = 0, n = 0;
+        for (let cy = 0; cy < 8; cy++) for (let cx = 0; cx < 8; cx++) {
+          const u = (cx + 0.5) * 25, v = (cy + 0.5) * 25;
+          if (Math.hypot(u - 100, v - 100) > 100 - 12) continue;
+          const p = ga.getImageData(u, v, 1, 1).data, q = gb.getImageData(64 + u, 198 + v, 1, 1).data;
           for (let k = 0; k < 3; k++) worst = Math.max(worst, Math.abs(p[k] - q[k])); n++;
         }
         return { worst, n, w: pn.naturalWidth, h: pn.naturalHeight };
       }, { svgText, pngB64 }).catch((e) => ({ error: String(e) }));
-      ok('the preview PNG decodes in a browser as 512 by 512 and has the colour of every square of the picture the page draws itself, within 2 of 255 in each channel (192 points)', !m.error && m.w === 512 && m.h === 512 && m.n === 192 && m.worst <= 2, JSON.stringify(m));
+      ok('the preview PNG decodes in a browser as 1200 by 630, and the cells of its round picture that lie inside the circle (' + (m && m.n) + ' of the 64) have the colour of the same cells of the blockie the page draws itself, within 2 of 255 in each channel', !m.error && m.w === 1200 && m.h === 630 && m.n >= 28 && m.worst <= 2, JSON.stringify(m));
       await ctx.close(); }
 
     // ---- readable: every kind of text against what it sits on
